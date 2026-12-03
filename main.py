@@ -699,7 +699,7 @@ class XinAuctionPlugin(Star):
             yield self._r(event, PRIVATE_TIP.format(p=self._p()))
             return
         p = self._p()
-        usage = f"转账写成 {p}remit @某人 金额，remit 后面带空格，金额只写纯数字，比如 {p}remit @小明 500。"
+        usage = f"转账写成 {p}remit @某人 金额，remit 和@某人后面都带空格，要真实@上不要纯手打，金额只写整数纯数字，比如 {p}remit @小明 500。"
         self_id = str(event.get_self_id() or "")
         targets = []
         for c in getattr(event.message_obj, "message", None) or []:
@@ -723,12 +723,12 @@ class XinAuctionPlugin(Star):
             return
         lo = self._int("remit_min", 1)
         if amount < lo:
-            yield self._r(event, f"最少转 {lo} 金币。")
+            yield self._r(event, f"最少转 {lo} 金币。金额必须是整数。")
             return
         self.store.wallet(uid, name)
         fee = math.floor(amount * self._int("remit_fee_pct", 0) / 100)
         if not self.store.try_spend(uid, amount + fee):
-            yield self._r(event, f"你只有 {self.store.coins(uid)} 金币，转不起这么多。")
+            yield self._r(event, f"你只有 {self.store.coins(uid)} 金币，转不起这么多。金额必须是整数。")
             return
         w = self.store.wallet(to_uid, to_name)
         to_show = w["name"] if w["name"] and w["name"] != to_uid else (to_name or to_uid)
