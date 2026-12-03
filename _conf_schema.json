@@ -1,0 +1,238 @@
+{
+  "provider_id": {
+    "description": "调用模型用的 Provider",
+    "type": "string",
+    "hint": "留空跟随当前会话模型",
+    "_special": "select_provider",
+    "default": ""
+  },
+  "start_coins": {
+    "description": "初始金币",
+    "type": "int",
+    "hint": "每个人第一次来拍卖行时发的金币",
+    "default": 5000
+  },
+  "auction_minutes": {
+    "description": "拍卖时长（分钟）",
+    "type": "int",
+    "default": 5
+  },
+  "extend_seconds": {
+    "description": "防截胡延时（秒）",
+    "type": "int",
+    "hint": "最后这么多秒内有人出价，就把落槌时间推到这么多秒之后",
+    "default": 30
+  },
+  "min_increment_pct": {
+    "description": "最低加价比例（%）",
+    "type": "int",
+    "hint": "每次出价至少比当前价高这么多百分比",
+    "default": 5
+  },
+  "min_increment_abs": {
+    "description": "最低加价金币",
+    "type": "int",
+    "hint": "和上面的比例取较大的那个",
+    "default": 10
+  },
+  "commission_pct": {
+    "description": "拍卖抽成（%）",
+    "type": "int",
+    "hint": "群友之间拍卖成交，辛辛抽的手续费；官方拍卖的钱全归辛辛",
+    "default": 10
+  },
+  "max_active_per_user": {
+    "description": "每人同时最多挂几场拍卖",
+    "type": "int",
+    "default": 2
+  },
+  "item_max_len": {
+    "description": "拍品描述最多字数",
+    "type": "int",
+    "default": 40
+  },
+  "user_start_min": {
+    "description": "群友拍品起拍价下限",
+    "type": "int",
+    "default": 50
+  },
+  "user_start_max": {
+    "description": "群友拍品起拍价上限",
+    "type": "int",
+    "default": 500
+  },
+  "review_with_llm": {
+    "description": "开拍前让模型审核",
+    "type": "bool",
+    "hint": "让辛辛判断收不收（太黄、不知所云的拒收），并整理拍品名、写一句收货点评。计费记给发起拍卖的人；话费不足时只按违禁词过滤",
+    "default": true
+  },
+  "banned_keywords": {
+    "description": "拍品违禁词",
+    "type": "list",
+    "hint": "拍品里出现这些词直接拒收，不调用模型",
+    "default": [
+      "色情",
+      "做爱",
+      "性交",
+      "裸照",
+      "约炮",
+      "黄片"
+    ]
+  },
+  "remark_with_llm": {
+    "description": "落槌锐评用模型",
+    "type": "bool",
+    "hint": "计费记给拍到的人；话费不足或 bot 重启过时改用模板",
+    "default": true
+  },
+  "official_ai_probability": {
+    "description": "官方拍品用模型生成的概率（0-100）",
+    "type": "int",
+    "hint": "计费记给发起 /aucr 的人；其余从官方物品库抽",
+    "default": 30
+  },
+  "official_start_min": {
+    "description": "官方拍品起拍价下限",
+    "type": "int",
+    "default": 100
+  },
+  "official_start_max": {
+    "description": "官方拍品起拍价上限",
+    "type": "int",
+    "default": 1500
+  },
+  "official_cooldown_minutes": {
+    "description": "每人发起官方拍卖的冷却（分钟）",
+    "type": "int",
+    "default": 10
+  },
+  "official_max_active": {
+    "description": "每个群同时最多几场官方拍卖",
+    "type": "int",
+    "default": 2
+  },
+  "tiangan_pool": {
+    "description": "官方拍品的原主人",
+    "type": "list",
+    "hint": "官方拍品会随机写成从这些人那里流出来的",
+    "default": [
+      "甲木",
+      "乙木",
+      "丙火",
+      "丁火",
+      "戊土",
+      "己土",
+      "庚金",
+      "辛金",
+      "壬水",
+      "癸水"
+    ]
+  },
+  "official_pool": {
+    "description": "官方物品库",
+    "type": "list",
+    "hint": "默认和妙手空空的物品池一样",
+    "default": [
+      "写满情诗的数学试卷",
+      "标注了前任名字的抱枕",
+      "藏在枕头底下的小说",
+      "用了一半的口红",
+      "散发着可疑气味的袜子",
+      "加密相册的密码本",
+      "贴满贴纸的日记本",
+      "偷偷养的仓鼠",
+      "塞满零食的抽屉",
+      "写着「不许看」的文件夹",
+      "半夜偷吃剩下的泡面",
+      "藏在衣柜深处的cosplay服",
+      "搜索记录为「如何假装很酷」的手机",
+      "印着可爱图案的内裤",
+      "被翻烂了的占卜书",
+      "一封没寄出去的情书",
+      "录满了自己唱歌的录音笔",
+      "假装不在意但收藏了的夸夸截图",
+      "成人小漫画",
+      "写着「绝密」的U盘"
+    ]
+  },
+  "tb_cost": {
+    "description": "淘宝一次的金币",
+    "type": "int",
+    "default": 200
+  },
+  "tb_daily_limit": {
+    "description": "每人每天淘宝次数",
+    "type": "int",
+    "hint": "0 表示不限",
+    "default": 5
+  },
+  "sell_ratio": {
+    "description": "卖给辛辛的回收比例（%）",
+    "type": "int",
+    "hint": "按估价的这个比例回收",
+    "default": 60
+  },
+  "jiuji_threshold": {
+    "description": "救济金门槛",
+    "type": "int",
+    "hint": "金币低于这个数才能领",
+    "default": 100
+  },
+  "jiuji_amount": {
+    "description": "救济金金额",
+    "type": "int",
+    "hint": "每天最多领一次",
+    "default": 500
+  },
+  "qiu_probability": {
+    "description": "求求老辛给钱的概率（%）",
+    "type": "int",
+    "hint": "给不给由代码掷骰子决定，模型只负责演",
+    "default": 30
+  },
+  "qiu_poor_line": {
+    "description": "穷人加成线",
+    "type": "int",
+    "hint": "金币低于这个数时，给钱概率翻倍",
+    "default": 500
+  },
+  "qiu_min": {
+    "description": "求钱最少给",
+    "type": "int",
+    "default": 50
+  },
+  "qiu_max": {
+    "description": "求钱最多给",
+    "type": "int",
+    "default": 500
+  },
+  "qiu_crit_probability": {
+    "description": "求钱暴击概率（%）",
+    "type": "int",
+    "hint": "给钱时有这个概率直接给暴击金额",
+    "default": 3
+  },
+  "qiu_crit_amount": {
+    "description": "求钱暴击金额",
+    "type": "int",
+    "default": 2000
+  },
+  "qiu_cooldown_hours": {
+    "description": "求钱冷却（小时）",
+    "type": "int",
+    "default": 24
+  },
+  "banned_words": {
+    "description": "禁用词表",
+    "type": "list",
+    "hint": "写进提示词，让模型避开。带省略号的是句式，单字词指作程度副词的用法",
+    "default": [
+      "不是……而是……",
+      "极其",
+      "极",
+      "稳稳地",
+      "精准地"
+    ]
+  }
+}

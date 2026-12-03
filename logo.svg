@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- 底：圆角正五边形，辛金的金色；拍卖槌正要落在底座上 -->
+  <path d="M 256.0 30.0 L 482.4 194.5 L 395.9 460.5 L 116.1 460.5 L 29.6 194.5 Z" fill="#E3A62F" stroke="#E3A62F" stroke-width="44" stroke-linejoin="round"/>
+  <rect x="128" y="352" width="200" height="38" rx="14" fill="#FFF1CF"/>
+  <g transform="translate(222 286) rotate(-32)">
+    <!-- 槌柄朝右上 -->
+    <rect x="-15" y="-196" width="30" height="176" rx="15" fill="#FFFFFF" transform="rotate(90)"/>
+    <!-- 槌头 -->
+    <rect x="-46" y="-86" width="92" height="172" rx="28" fill="#FFFFFF"/>
+    <rect x="-36" y="-102" width="72" height="26" rx="11" fill="#FFF1CF"/>
+    <rect x="-36" y="76" width="72" height="26" rx="11" fill="#FFF1CF"/>
+  </g>
+</svg>
