@@ -77,5 +77,5 @@ def parse_json(text: str) -> dict | None:
 
 
 def clip(text, limit: int) -> str:
-    text = re.sub(r"\s+", " ", str(text or "")).strip().strip("「」\"'")
+    text = re.sub(r"\s+", " ", str(text or "")).strip().strip("\u300c\u300d\"'")
     return text[:limit]
