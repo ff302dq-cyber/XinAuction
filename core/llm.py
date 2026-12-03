@@ -37,7 +37,7 @@ class XinLLM:
         except Exception:
             return ""
 
-    async def text(self, event, kind: str, prompt: str) -> str | None:
+    async def text(self, event, kind: str, prompt: str, image_urls=None) -> str | None:
         """kind 会显示在 bill 账单里"""
         if event is None:
             return None
@@ -47,10 +47,19 @@ class XinLLM:
                 return None
             persona = await self._persona(event)
             system = (persona + "\n\n" if persona else "") + STYLE + banned_rule(self._cfg("banned_words", []))
-            resp = await billed_generate(
-                self.context, event, kind, silent=True,
-                chat_provider_id=pid, prompt=prompt, system_prompt=system,
-            )
+            kwargs = dict(chat_provider_id=pid, prompt=prompt, system_prompt=system)
+            if image_urls:
+                kwargs["image_urls"] = list(image_urls)
+            try:
+                resp = await billed_generate(self.context, event, kind, silent=True, **kwargs)
+            except Exception as e:
+                if not image_urls:
+                    raise
+                # 模型看不了图（或者图下载失败），去掉图再问一次
+                logger.warning(f"[拍卖行] 带图调用失败，改成不带图（{kind}）: {e}")
+                kwargs.pop("image_urls", None)
+                kwargs["prompt"] = prompt + "\n（图片没能加载出来，你看不到图，就按“一张来路不明的图片”来处理。）"
+                resp = await billed_generate(self.context, event, kind, silent=True, **kwargs)
             if resp is None:
                 return None
             out = str(getattr(resp, "completion_text", "") or "").strip()
@@ -59,8 +68,8 @@ class XinLLM:
             logger.warning(f"[拍卖行] 调用模型失败（{kind}）: {e}")
             return None
 
-    async def json(self, event, kind: str, prompt: str) -> dict | None:
-        out = await self.text(event, kind, prompt)
+    async def json(self, event, kind: str, prompt: str, image_urls=None) -> dict | None:
+        out = await self.text(event, kind, prompt, image_urls)
         return parse_json(out) if out else None
 
 

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import math
 import random
 import re
@@ -12,6 +13,7 @@ from astrbot.api.star import Context, Star, register
 from .core import texts as T
 from .core.items import ALL_ITEMS, ITEMS
 from .core.llm import XinLLM, clip
+from .core.menus import help_text, shop_text
 from .core.store import Store, today
 
 # /auc001 500（编号和 auc 连写）走这条；/auc 001 500 走 auc 指令本身
@@ -23,8 +25,8 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
 @register(
     "astrbot_plugin_xin_auction",
     "菌菌",
-    "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍",
-    "0.3.4",
+    "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
+    "0.4.3",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -37,6 +39,7 @@ class XinAuctionPlugin(Star):
         self._bid_events: dict[int, AstrMessageEvent] = {}  # 最高出价那条消息，落槌锐评记给他
         self._open_events: dict[int, AstrMessageEvent] = {}  # 开拍那条消息，流拍文案记给他
         self._official_cd: dict[str, float] = {}
+        self._hb_tasks: dict[int, asyncio.Task] = {}
         self._resumed = False
 
     # ========= 小工具 =========
@@ -101,12 +104,19 @@ class XinAuctionPlugin(Star):
     def _round(n: int, step: int = 10) -> int:
         return max(step, int(round(n / step)) * step)
 
-    async def _say(self, umo: str, text: str, reply_to: str = ""):
+    async def _say(self, umo: str, text: str, reply_to: str = "", gid: str = ""):
+        tail = self._tail(gid) if gid else ""
+        if tail:
+            text += "\n" + tail
         chain = ([Reply(id=reply_to)] if reply_to else []) + [Plain(text=text)]
         try:
             await self.context.send_message(umo, MessageChain(chain))
         except Exception as e:
             logger.warning(f"[拍卖行] 发消息失败: {e}")
+
+    async def _say_a(self, a, text: str, reply_to: str = ""):
+        """拍卖、红包这类有群号的公告：顺带挂上本群的冠名小尾巴"""
+        await self._say(a["umo"], text, reply_to, gid=str(a["group_id"]))
 
     async def _react(self, event, emoji_id: str):
         try:
@@ -125,14 +135,17 @@ class XinAuctionPlugin(Star):
         self._resumed = True
         for a in self.store.active_auctions():
             self._schedule(int(a["id"]))
+        for h in self.store.active_hongbao():
+            self._schedule_hb(int(h["id"]))
 
     async def initialize(self):
         self._ensure_resumed()
 
     async def terminate(self):
-        for task in self._tasks.values():
+        for task in list(self._tasks.values()) + list(self._hb_tasks.values()):
             task.cancel()
         self._tasks.clear()
+        self._hb_tasks.clear()
         self.store.close()
 
     # ========= 拍卖计时 =========
@@ -158,10 +171,10 @@ class XinAuctionPlugin(Star):
                 if not a["warned"]:
                     self.store.update_auction(aid, warned=1)
                     if a["top_uid"]:
-                        await self._say(a["umo"], f"{aid:03d} 号“{a['name']}”还剩 1 分钟，当前 {a['price']} 金币（{a['top_name']}）。",
+                        await self._say_a(a, f"{aid:03d} 号“{a['name']}”还剩 1 分钟，当前 {a['price']} 金币（{a['top_name']}）。",
                                         a["top_msg_id"] or a["open_msg_id"])
                     else:
-                        await self._say(a["umo"], f"{aid:03d} 号“{a['name']}”还剩 1 分钟，还没人出价。起拍 {a['start_price']} 金币。",
+                        await self._say_a(a, f"{aid:03d} 号“{a['name']}”还剩 1 分钟，还没人出价。起拍 {a['start_price']} 金币。",
                                         a["open_msg_id"])
                 await asyncio.sleep(max(0.5, left))
         except asyncio.CancelledError:
@@ -187,17 +200,17 @@ class XinAuctionPlugin(Star):
                                     a["kind"] == "official"),
                 )
             line = clip(line, 80) if line else random.choice(T.T_UNSOLD)
-            await self._say(a["umo"], f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"])
+            await self._say_a(a, f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"])
             return
 
         self._open_events.pop(aid, None)
         price, winner, winner_name = int(a["price"]), a["top_uid"], a["top_name"]
         self.store.update_auction(aid, status="done")
-        lines = [f"落槌！{no} 号“{a['name']}”由 {winner_name} 以 {price} 金币拍得。"]
+        lines = [f"落槌！{no} 号“{a['name']}”由【{winner_name}】以 {price} 金币拍得。"]
         if a["kind"] != "official" and a["seller_uid"]:
             fee = math.floor(price * self._int("commission_pct", 10) / 100)
             self.store.add_coins(a["seller_uid"], price - fee)
-            lines.append(f"卖家 {a['seller_name']} 到账 {price - fee} 金币（我抽成 {fee}）。")
+            lines.append(f"【卖家 {a['seller_name']} 到账 {price - fee} 金币，辛辛抽成 {fee}】")
         if a["item_id"]:
             self.store.update_item(a["item_id"], owner=winner, value=price, status="own")
         else:
@@ -212,7 +225,7 @@ class XinAuctionPlugin(Star):
                                 int(a["bids"]), a["seller_name"] or "辛辛拍卖行"),
             )
         lines.append(clip(remark, 160) if remark else T.t_remark(price, int(a["start_price"])))
-        await self._say(a["umo"], "\n".join(lines), a["top_msg_id"] or a["open_msg_id"])
+        await self._say_a(a, "\n".join(lines), a["top_msg_id"] or a["open_msg_id"])
 
     # ========= 出价 =========
 
@@ -270,35 +283,64 @@ class XinAuctionPlugin(Star):
         ext = self._int("extend_seconds", 30)
         if float(a["end_ts"]) - time.time() < ext:
             self.store.update_auction(aid, end_ts=time.time() + ext)
-            yield self._r(event, f"（{no} 号有人加价，延时 {ext} 秒）")
+            yield self._r(event, f"【{no} 号有人加价，延时 {ext} 秒】")
 
     # ========= 开拍 =========
 
-    async def _quoted_text(self, event: AstrMessageEvent) -> str | None:
+    @staticmethod
+    def _img_url(obj) -> str:
+        """从 Image 组件或 OneBot 图片段里取一个能下载的地址"""
+        if isinstance(obj, dict):
+            d = obj.get("data", {}) if isinstance(obj.get("data"), dict) else {}
+            cands = [d.get("url"), d.get("file")]
+        else:
+            cands = [getattr(obj, "url", None), getattr(obj, "file", None)]
+        for c in cands:
+            c = str(c or "").strip()
+            if c.startswith("http") or c.startswith("base64://") or c.startswith("file://"):
+                return c
+        return ""
+
+    async def _quoted(self, event: AstrMessageEvent):
+        """被引用的那条消息：返回 (文字, 图片地址列表)；没引用返回 None"""
         for seg in getattr(event.message_obj, "message", None) or []:
             if type(seg).__name__ != "Reply":
                 continue
+            text, images = "", []
             for attr in ("message_str", "text"):
                 value = str(getattr(seg, attr, "") or "").strip()
                 if value:
-                    return value
+                    text = value
+                    break
+            for c in getattr(seg, "chain", None) or []:
+                if type(c).__name__ == "Image":
+                    url = self._img_url(c)
+                    if url:
+                        images.append(url)
             rid = getattr(seg, "id", None)
-            if rid is None:
-                return ""
-            try:
-                data = await event.bot.call_action("get_msg", message_id=int(rid))
-                data = data.get("data", data) if isinstance(data, dict) else {}
-                parts = data.get("message") or []
-                if isinstance(parts, list):
-                    text = "".join(
-                        str(p.get("data", {}).get("text", "")) for p in parts
-                        if isinstance(p, dict) and p.get("type") == "text"
-                    ).strip()
-                    if text:
-                        return text
-                return str(data.get("raw_message", "") or "").strip()
-            except Exception:
-                return ""
+            if rid is not None and not images:
+                # Reply 里没带图，去平台把原消息捞回来看看有没有图
+                try:
+                    data = await event.bot.call_action("get_msg", message_id=int(rid))
+                    data = data.get("data", data) if isinstance(data, dict) else {}
+                    parts = data.get("message") or []
+                    if isinstance(parts, list):
+                        if not text:
+                            text = "".join(
+                                str(p.get("data", {}).get("text", "")) for p in parts
+                                if isinstance(p, dict) and p.get("type") == "text"
+                            ).strip()
+                        for p in parts:
+                            if isinstance(p, dict) and p.get("type") == "image":
+                                url = self._img_url(p)
+                                if url:
+                                    images.append(url)
+                    if not text and not images:
+                        text = re.sub(r"\[CQ:[^\]]*\]", "", str(data.get("raw_message", "") or "")).strip()
+                except Exception:
+                    pass
+            text = text.replace("[图片]", "").strip()
+            return text, images[:2]
         return None
 
     @filter.command("auc")
@@ -342,14 +384,17 @@ class XinAuctionPlugin(Star):
                 yield r
             return
 
-        quoted = await self._quoted_text(event)
+        quoted = await self._quoted(event)
         is_quote = quoted is not None and not args
-        content = quoted if is_quote else args
-        if not content:
+        content, images = (quoted if is_quote else (args, []))
+        if not content and not images:
             yield self._r(event, f"拍什么？发 {self._p()}auc 物品，或者引用一条消息再发 {self._p()}auc。")
             return
         if len(content) > self._int("item_max_len", 40) and not is_quote:
             yield self._r(event, f"拍品描述太长了，{self._int('item_max_len', 40)} 个字以内。")
+            return
+        if any(k in content for k in T.DANGER_KEYWORDS):
+            yield self._r(event, T.T_REJECT_DANGER)
             return
         if any(k and k in content for k in self._list("banned_keywords")):
             yield self._r(event, T.T_REJECT_DIRTY)
@@ -358,7 +403,8 @@ class XinAuctionPlugin(Star):
         item_name, comment = None, None
         if self.config.get("review_with_llm", True):
             data = await self.llm.json(event, "auction_review",
-                                       T.review_prompt(name, clip(content, 200), is_quote))
+                                       T.review_prompt(name, clip(content, 200), is_quote, bool(images)),
+                                       image_urls=images or None)
             if data is not None:
                 if data.get("accept") is False:
                     yield self._r(event, clip(data.get("comment"), 80) or T.T_REJECT_NONSENSE)
@@ -366,9 +412,12 @@ class XinAuctionPlugin(Star):
                 item_name = clip(data.get("name"), 20).strip("“”【】") or None
                 comment = clip(data.get("comment"), 60) or None
         if not item_name:
-            item_name = f"一句“{clip(content, 14)}”" if is_quote else clip(content, 30)
+            if is_quote:
+                item_name = f"一句“{clip(content, 14)}”" if content else "一张来路不明的图片"
+            else:
+                item_name = clip(content, 30)
         comment = comment or random.choice(T.T_RECEIVE)
-        start = self._round(random.randint(self._int("user_start_min", 50), self._int("user_start_max", 500)))
+        start = self._round(random.randint(self._int("user_start_min", 50), self._int("user_start_max", 2000)))
         async for r in self._open(event, kind="quote" if is_quote else "user", name=item_name,
                                   comment=comment, seller_uid=uid, seller_name=name, start=start):
             yield r
@@ -408,7 +457,7 @@ class XinAuctionPlugin(Star):
                 origin = owner
         comment = comment or random.choice(T.T_OFFICIAL).format(origin=origin)
         start = self._round(random.randint(self._int("official_start_min", 100),
-                                           self._int("official_start_max", 1500)))
+                                           self._int("official_start_max", 2000)))
         async for r in self._open(event, kind="official", name=name, comment=comment,
                                   seller_uid="", seller_name="辛辛拍卖行", origin=origin, start=start):
             yield r
@@ -425,10 +474,10 @@ class XinAuctionPlugin(Star):
         self._open_events[aid] = event
         self._schedule(aid)
         no = f"{aid:03d}"
-        head = "辛辛拍卖行官方拍品" if kind == "official" else f"收到 {seller_name} 的拍品"
+        head = "辛辛拍卖行官方拍品" if kind == "official" else f"收到【{seller_name}】的拍品"
         yield self._r(event,
             f"{head}，编号 {no}：“{name}”\n{comment}\n"
-            f"起拍价 {start} 金币，{minutes} 分钟后落槌。出价发 {self._p()}auc{no} 价格"
+            f"【起拍价 {start} 金币，{minutes} 分钟后落槌，出价发 {self._p()}auc{no} 价格】"
         )
 
     # ========= 淘宝 / 鉴定 / 回收 =========
@@ -464,7 +513,7 @@ class XinAuctionPlugin(Star):
         iid = self.store.add_item(uid, item_name, look=look, truth=truth, grade=grade,
                                   value=value, appraised=False, source="tb")
         yield self._r(event, 
-            f"{name} 花 {cost} 金币淘到一件宝物 {iid}号：{item_name}\n{look}\n"
+            f"【{name}】花 {cost} 金币淘到一件宝物 {iid}号：{item_name}\n{look}\n"
             f"是宝是草，发 {self._p()}jd {iid} 让我替你掌眼。"
         )
 
@@ -531,7 +580,7 @@ class XinAuctionPlugin(Star):
         event.stop_event()
         uid = str(event.get_sender_id())
         w = self.store.wallet(uid, self._name(event))
-        yield self._r(event, f"{w['name']} 现有 {w['coins']} 金币。")
+        yield self._r(event, f"【{w['name']}】现有 {w['coins']} 金币。")
 
     @filter.command("cang")
     async def cmd_cang(self, event: AstrMessageEvent):
@@ -540,7 +589,7 @@ class XinAuctionPlugin(Star):
         uid = str(event.get_sender_id())
         w = self.store.wallet(uid, self._name(event))
         items = self.store.items_of(uid)
-        lines = [f"{w['name']} 的藏宝阁　金币：{w['coins']}"]
+        lines = [f"【{w['name']}】的藏宝阁　金币：{w['coins']}"]
         if not items:
             lines.append(f"空空如也。去 {self._p()}tb 淘一件，或者抢一场拍卖。")
         for it in items:
@@ -588,6 +637,9 @@ class XinAuctionPlugin(Star):
         if w["jiuji_date"] == today():
             yield self._r(event, "今天已经领过了。")
             return
+        if self.config.get("yb_block_jiuji", True) and w["yb_date"] == today() and int(w["yb_count"]) > 0:
+            yield self._r(event, "今天押过宝的人还想领救济？输光了就老实待着，明天再来。")
+            return
         self.store.set_field(uid, "jiuji_date", today())
         left = self.store.add_coins(uid, self._int("jiuji_amount", 500))
         yield self._r(event, f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。")
@@ -628,3 +680,354 @@ class XinAuctionPlugin(Star):
             yield self._r(event, f"{clip(text, 120)}\n【辛辛扔给你 {give} 金币，现在有 {left}】")
         else:
             yield self._r(event, clip(text, 120))
+
+    # ========= 商店 / 帮助 =========
+
+    def _c(self, key: str, default):
+        return self._int(key, default) if isinstance(default, int) else self.config.get(key, default)
+
+    @filter.command("xinhelp")
+    async def cmd_xinhelp(self, event: AstrMessageEvent):
+        """列出拍卖行的全部指令"""
+        event.stop_event()
+        yield self._r(event, help_text(self._p(), self._c))
+
+    @filter.command("shop")
+    async def cmd_shop(self, event: AstrMessageEvent):
+        """商店：冠名、口令红包、押宝"""
+        event.stop_event()
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        g = self._gm_active(gid)
+        if g:
+            line = f"当前挂着：{self._tail(gid)}"
+        else:
+            line = "现在没人冠名，空着呢。"
+        yield self._r(event, shop_text(self._p(), line, self._gm_price(gid), self._c))
+
+    # ========= 冠名小尾巴 =========
+
+    def _gm_active(self, gid: str):
+        g = self.store.guanming(gid)
+        if g is None or float(g["expire_ts"]) <= time.time():
+            return None
+        return g
+
+    def _gm_price(self, gid: str) -> int:
+        """有人挂着时，压过它要付上一次成交价的若干倍；到期没人接就回到起步价"""
+        g = self._gm_active(gid)
+        base = self._int("gm_base_price", 10000)
+        if g is None:
+            return base
+        return max(base, int(g["paid"]) * max(1, self._int("gm_multiplier", 2)))
+
+    def _tail(self, gid: str) -> str:
+        g = self._gm_active(str(gid or "")) if gid else None
+        if g is None:
+            return ""
+        left = int(float(g["expire_ts"]) - time.time())
+        h, m = left // 3600, max(1, left % 3600 // 60)
+        remain = f"{h}小时{m}分" if h else f"{m}分钟"
+        return f"{g['content']}（本条由【{g['owner_name']}】冠名，还剩{remain}）"
+
+    @filter.on_decorating_result()
+    async def deco_tail(self, event: AstrMessageEvent):
+        """辛辛在本群发出去的每句话都挂上冠名小尾巴（合并转发、语音、文件除外）"""
+        try:
+            gid = str(event.get_group_id() or "")
+            tail = self._tail(gid) if gid else ""
+            if not tail:
+                return
+            result = event.get_result()
+            chain = getattr(result, "chain", None) if result is not None else None
+            if not chain:
+                return
+            skip = {"Node", "Nodes", "Record", "Video", "File", "Forward"}
+            if any(type(c).__name__ in skip for c in chain):
+                return
+            if not any(type(c).__name__ in ("Plain", "Image", "Face", "Reply", "At") for c in chain):
+                return
+            chain.append(Plain(text="\n" + tail))
+        except Exception as e:
+            logger.debug(f"[拍卖行] 挂小尾巴失败: {e}")
+
+    @filter.command("gm")
+    async def cmd_gm(self, event: AstrMessageEvent):
+        """冠名：_gm 小尾巴内容"""
+        event.stop_event()
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        content = clip(self._args(event, "gm"), 200)
+        p = self._p()
+        if not content:
+            yield self._r(event, f"冠名写成 {p}gm 小尾巴内容，gm 后面带空格。现价 {self._gm_price(gid)} 金币，先 {p}shop 看看。")
+            return
+        limit = self._int("gm_max_len", 30)
+        if len(content) > limit:
+            yield self._r(event, f"小尾巴太长了，{limit} 个字以内。")
+            return
+        if any(k in content for k in ("#", "\u300c", "\u300d", "\u00b7")):
+            yield self._r(event, "小尾巴里别带井号和那些花里胡哨的符号，换个写法。")
+            return
+        if any(k in content for k in T.DANGER_KEYWORDS) or any(k and k in content for k in self._list("banned_keywords")):
+            yield self._r(event, "这种话我不挂，换一句。")
+            return
+        uid, name = str(event.get_sender_id()), self._name(event)
+        price = self._gm_price(gid)
+        self.store.wallet(uid, name)
+        if self.store.coins(uid) < price:
+            yield self._r(event, f"冠名现价 {price} 金币，你只有 {self.store.coins(uid)}，攒够了再来。")
+            return
+        data = await self.llm.json(event, "guanming_review", T.guanming_prompt(name, content))
+        if data is None:
+            yield self._r(event, T.T_GM_NOFEE)
+            return
+        if data.get("accept") is False:
+            yield self._r(event, (clip(data.get("comment"), 80) or "这句我不挂。") + "\n【没过审，不扣钱】")
+            return
+        price = self._gm_price(gid)  # 审核期间可能有人先买了
+        if not self.store.try_spend(uid, price):
+            yield self._r(event, f"就差一点，现价 {price} 金币，你的钱不够了。")
+            return
+        old = self._gm_active(gid)
+        refund_pct = self._int("gm_refund_pct", 0)
+        if old is not None and refund_pct > 0 and old["owner_uid"] != uid:
+            self.store.add_coins(old["owner_uid"], int(int(old["paid"]) * refund_pct / 100))
+        hours = max(1, self._int("gm_hours", 24))
+        self.store.set_guanming(gid, content, uid, name, price, time.time() + hours * 3600)
+        lines = [clip(data.get("comment"), 80) or random.choice(T.T_GM_DONE)]
+        if old is not None and old["owner_uid"] != uid:
+            lines.append(f"【{old['owner_name']}】的小尾巴被顶掉了。")
+        lines.append(f"【{name} 花 {price} 金币冠名 {hours} 小时，下一个想顶掉的要出 {self._gm_price(gid)} 金币】")
+        yield self._r(event, "\n".join(lines))
+
+    # ========= 口令红包 =========
+
+    @staticmethod
+    def _split(pot: int, n: int) -> list[int]:
+        """拼手气：二倍均值法，每份至少 1"""
+        out, left = [], pot
+        for k in range(n, 1, -1):
+            hi = max(1, left * 2 // k - 1)
+            hi = min(hi, left - (k - 1))
+            amt = random.randint(1, max(1, hi))
+            out.append(amt)
+            left -= amt
+        out.append(left)
+        random.shuffle(out)
+        return out
+
+    @staticmethod
+    def _norm(text: str) -> str:
+        return re.sub(r"\s+", "", str(text or ""))
+
+    @filter.command("hb")
+    async def cmd_hb(self, event: AstrMessageEvent):
+        """口令红包：_hb 金额 份数 口令"""
+        event.stop_event()
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        p = self._p()
+        m = re.match(r"^(\d+)\s+(\d+)\s+(.+)$", self._args(event, "hb"), re.S)
+        if not m:
+            yield self._r(event, f"发红包写成 {p}hb 金额 份数 口令，中间都带空格，比如 {p}hb 1000 5 辛哥哥天下第一帅。")
+            return
+        total, n, pw = int(m.group(1)), int(m.group(2)), m.group(3).strip()
+        min_total, max_n = self._int("hb_min_total", 100), self._int("hb_max_shares", 20)
+        if total < min_total:
+            yield self._r(event, f"红包至少 {min_total} 金币，抠成这样别发了。")
+            return
+        if not 1 <= n <= max_n:
+            yield self._r(event, f"份数在 1 到 {max_n} 之间。")
+            return
+        if len(pw) > self._int("hb_pw_max_len", 20):
+            yield self._r(event, f"口令太长了，{self._int('hb_pw_max_len', 20)} 个字以内。")
+            return
+        if any(k in pw for k in T.DANGER_KEYWORDS) or any(k and k in pw for k in self._list("banned_keywords")):
+            yield self._r(event, "这口令不行，换一句。")
+            return
+        if any(self._norm(h["password"]) == self._norm(pw) for h in self.store.active_hongbao(gid)):
+            yield self._r(event, "群里正有个红包用着这句口令，换一句。")
+            return
+        fee = math.floor(total * self._int("hb_fee_pct", 10) / 100)
+        pot = total - fee
+        if pot < n:
+            yield self._r(event, "扣完手续费不够每人一个金币，多塞点。")
+            return
+        uid, name = str(event.get_sender_id()), self._name(event)
+        self.store.wallet(uid, name)
+        if self.store.coins(uid) < total:
+            yield self._r(event, f"你只有 {self.store.coins(uid)} 金币，发不起 {total} 的红包。")
+            return
+        if self.config.get("hb_review_with_llm", True):
+            data = await self.llm.json(event, "hongbao_review", T.password_prompt(name, pw))
+            if data is not None and data.get("accept") is False:
+                yield self._r(event, (clip(data.get("comment"), 80) or "这口令我不认。") + "\n【没过审，不扣钱】")
+                return
+        if not self.store.try_spend(uid, total):
+            yield self._r(event, "钱不够了。")
+            return
+        minutes = self._int("hb_expire_minutes", 10)
+        hb_id = self.store.create_hongbao(
+            group_id=gid, umo=event.unified_msg_origin, sender_uid=uid, sender_name=name,
+            total=total, fee=fee, shares=json.dumps(self._split(pot, n)), password=pw,
+            open_msg_id=self._msg_id(event), expire_ts=time.time() + minutes * 60,
+        )
+        self._schedule_hb(hb_id)
+        yield self._r(event, (
+            f"【{name}】发了一个口令红包：{pot} 金币，{n} 份（我抽了 {fee} 手续费）\n"
+            f"口令：{pw}\n"
+            f"【一字不差发出口令就能抢，{minutes} 分钟内有效】"
+        ))
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=100000)
+    async def on_password(self, event: AstrMessageEvent):
+        """有人一字不差发出口令就算抢红包"""
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            return
+        text = self._norm(re.sub(r"^\s*[/_]", "", str(event.message_str or "")))
+        if not text:
+            return
+        hit = next((h for h in self.store.active_hongbao(gid) if self._norm(h["password"]) == text), None)
+        if hit is None:
+            return
+        uid, name = str(event.get_sender_id()), self._name(event)
+        self.store.wallet(uid, name)
+        amount, left = self.store.grab_hongbao(int(hit["id"]), uid, name)
+        if left < 0:
+            return  # 抢过了或者刚好抢完，当普通消息放过去
+        event.stop_event()
+        try:
+            event.should_call_llm(False)
+        except Exception:
+            pass
+        yield self._r(event, f"【{name}】抢到 {amount} 金币")
+        if left == 0:
+            await self._finish_hb(int(hit["id"]), "done")
+
+    def _schedule_hb(self, hb_id: int):
+        if hb_id in self._hb_tasks and not self._hb_tasks[hb_id].done():
+            return
+        self._hb_tasks[hb_id] = asyncio.create_task(self._run_hb(hb_id))
+
+    async def _run_hb(self, hb_id: int):
+        try:
+            h = self.store.hongbao(hb_id)
+            if h is None or h["status"] != "active":
+                return
+            await asyncio.sleep(max(0.5, float(h["expire_ts"]) - time.time()))
+            await self._finish_hb(hb_id, "expired")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"[拍卖行] 红包 {hb_id} 计时出错: {e}", exc_info=True)
+
+    async def _finish_hb(self, hb_id: int, status: str):
+        h = self.store.hongbao(hb_id)
+        if h is None or h["status"] != "active":
+            return
+        left = self.store.close_hongbao(hb_id, status)
+        grabs = self.store.grabs(hb_id)
+        head = f"【{h['sender_name']}】的口令红包" + ("抢完了" if status == "done" else "到时间了")
+        lines = [head]
+        for g in grabs:
+            lines.append(f"【{g['name']}】{g['amount']} 金币")
+        if not grabs:
+            lines.append("一个人都没抢，口令太羞耻了吧。")
+        if left:
+            lines.append(f"【没抢完的 {left} 金币退回给 {h['sender_name']}】")
+        if len(grabs) >= 2:
+            best = max(grabs, key=lambda g: int(g["amount"]))
+            worst = min(grabs, key=lambda g: int(g["amount"]))
+            lines.append(f"手气最佳【{best['name']}】，{random.choice(T.T_HB_BEST)}")
+            lines.append(f"手气最惨【{worst['name']}】，{random.choice(T.T_HB_WORST)}")
+        self._hb_tasks.pop(hb_id, None)
+        await self._say_a(h, "\n".join(lines), h["open_msg_id"])
+
+    # ========= 押宝 =========
+
+    def _yb_check(self, event, cmd: str):
+        """检查押宝金额和次数，通过就扣钱并返回 (uid, name, bet)，否则返回提示语"""
+        p = self._p()
+        args = self._args(event, cmd)
+        if not args.isdigit():
+            return f"押宝写成 {p}{cmd} 金额，{cmd} 后面带空格，金额只写纯数字，比如 {p}{cmd} 500。"
+        bet = int(args)
+        lo, hi = self._int("yb_min_bet", 10), self._int("yb_max_bet", 5000)
+        if not lo <= bet <= hi:
+            return f"单注 {lo} 到 {hi} 金币。"
+        uid, name = str(event.get_sender_id()), self._name(event)
+        w = self.store.wallet(uid, name)
+        count = int(w["yb_count"]) if w["yb_date"] == today() else 0
+        limit = self._int("yb_daily_limit", 30)
+        if limit > 0 and count >= limit:
+            return f"今天已经押了 {limit} 次，明天再来。"
+        if not self.store.try_spend(uid, bet):
+            return f"你只有 {self.store.coins(uid)} 金币，押不起 {bet}。"
+        self.store.set_field(uid, "yb_date", today())
+        self.store.set_field(uid, "yb_count", count + 1)
+        return uid, name, bet
+
+    @filter.command("bi")
+    async def cmd_bi(self, event: AstrMessageEvent):
+        """押宝：跟辛辛比点"""
+        event.stop_event()
+        if not event.get_group_id():
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        r = self._yb_check(event, "bi")
+        if isinstance(r, str):
+            yield self._r(event, r)
+            return
+        uid, name, bet = r
+        me, xin = random.randint(1, 6), random.randint(1, 6)
+        head = f"你掷出 {me} 点，我掷出 {xin} 点。"
+        if me > xin:
+            left = self.store.add_coins(uid, bet * 2)
+            yield self._r(event, f"{head}\n{random.choice(T.T_BI_WIN)}\n【赢 {bet} 金币，现在有 {left}】")
+        else:
+            quip = random.choice(T.T_BI_TIE if me == xin else T.T_BI_LOSE)
+            yield self._r(event, f"{head}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}】")
+
+    @filter.command("slot")
+    async def cmd_slot(self, event: AstrMessageEvent):
+        """押宝：十天干老虎机"""
+        event.stop_event()
+        if not event.get_group_id():
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        r = self._yb_check(event, "slot")
+        if isinstance(r, str):
+            yield self._r(event, r)
+            return
+        uid, name, bet = r
+        reels = [random.choice(T.SLOT_SYMBOLS) for _ in range(3)]
+        shown = "｜".join(reels)
+        pool = int(self.store.kv_get("slot_pool", "0") or 0)
+        kinds = len(set(reels))
+        if kinds == 1 and reels[0] == "辛":
+            win = bet * 100 + pool
+            self.store.kv_set("slot_pool", 0)
+            left = self.store.add_coins(uid, win)
+            yield self._r(event, f"{shown}\n{T.T_SLOT_JACKPOT}\n【{name} 拿走 {win} 金币，含奖池 {pool}，现在有 {left}】")
+            return
+        if kinds == 1:
+            mult, quip = 10, random.choice(T.T_SLOT_THREE)
+        elif kinds == 2:
+            mult, quip = 2, random.choice(T.T_SLOT_TWO)
+        else:
+            mult, quip = 0, random.choice(T.T_SLOT_NONE)
+        if mult:
+            left = self.store.add_coins(uid, bet * mult)
+            yield self._r(event, f"{shown}\n{quip}\n【拿回 {bet * mult} 金币，现在有 {left}】")
+        else:
+            pool += math.floor(bet * self._int("slot_pool_pct", 10) / 100)
+            self.store.kv_set("slot_pool", pool)
+            yield self._r(event, f"{shown}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}，奖池涨到 {pool}】")

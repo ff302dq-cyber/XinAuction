@@ -65,7 +65,7 @@
   "user_start_max": {
     "description": "群友拍品起拍价上限",
     "type": "int",
-    "default": 500
+    "default": 2000
   },
   "review_with_llm": {
     "description": "开拍前让模型审核",
@@ -112,7 +112,7 @@
   "official_start_max": {
     "description": "官方拍品起拍价上限",
     "type": "int",
-    "default": 1500
+    "default": 2000
   },
   "official_cooldown_minutes": {
     "description": "每人发起官方拍卖的冷却（分钟）",
@@ -252,5 +252,90 @@
       "稳稳地",
       "精准地"
     ]
+  },
+  "gm_base_price": {
+    "description": "冠名起步价",
+    "type": "int",
+    "hint": "没人冠名或者上一条到期后，冠名回到这个价",
+    "default": 10000
+  },
+  "gm_multiplier": {
+    "description": "冠名每被买一次涨几倍",
+    "type": "int",
+    "hint": "有人挂着时，想顶掉要付上一次成交价的这么多倍",
+    "default": 2
+  },
+  "gm_hours": {
+    "description": "冠名持续几小时",
+    "type": "int",
+    "default": 24
+  },
+  "gm_max_len": {
+    "description": "小尾巴最多几个字",
+    "type": "int",
+    "default": 30
+  },
+  "gm_refund_pct": {
+    "description": "被顶掉的冠名退款比例（%）",
+    "type": "int",
+    "hint": "0 就是不退，纯抢风头",
+    "default": 0
+  },
+  "hb_fee_pct": {
+    "description": "红包手续费（%）",
+    "type": "int",
+    "default": 10
+  },
+  "hb_min_total": {
+    "description": "红包最少多少金币",
+    "type": "int",
+    "default": 100
+  },
+  "hb_max_shares": {
+    "description": "红包最多几份",
+    "type": "int",
+    "default": 20
+  },
+  "hb_pw_max_len": {
+    "description": "口令最多几个字",
+    "type": "int",
+    "default": 20
+  },
+  "hb_expire_minutes": {
+    "description": "红包几分钟没抢完就退回",
+    "type": "int",
+    "default": 10
+  },
+  "hb_review_with_llm": {
+    "description": "口令让辛辛过审",
+    "type": "bool",
+    "hint": "话费记给发红包的人；话费不足时只按违禁词过滤",
+    "default": true
+  },
+  "yb_min_bet": {
+    "description": "押宝单注下限",
+    "type": "int",
+    "default": 10
+  },
+  "yb_max_bet": {
+    "description": "押宝单注上限",
+    "type": "int",
+    "default": 5000
+  },
+  "yb_daily_limit": {
+    "description": "押宝每人每天几次",
+    "type": "int",
+    "hint": "0 表示不限",
+    "default": 30
+  },
+  "yb_block_jiuji": {
+    "description": "当天押过宝不能领救济",
+    "type": "bool",
+    "default": true
+  },
+  "slot_pool_pct": {
+    "description": "老虎机输的钱进奖池的比例（%）",
+    "type": "int",
+    "default": 10
   }
 }

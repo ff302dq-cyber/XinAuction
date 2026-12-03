@@ -75,6 +75,41 @@ CREATE TABLE IF NOT EXISTS auctions (
     status TEXT NOT NULL DEFAULT 'active',
     created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS guanming (
+    group_id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    owner_uid TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    paid INTEGER NOT NULL,
+    expire_ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hongbao (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL,
+    umo TEXT NOT NULL,
+    sender_uid TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    total INTEGER NOT NULL,
+    fee INTEGER NOT NULL,
+    shares TEXT NOT NULL,
+    password TEXT NOT NULL,
+    open_msg_id TEXT NOT NULL DEFAULT '',
+    expire_ts REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hb_grabs (
+    hb_id INTEGER NOT NULL,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    ts REAL NOT NULL,
+    PRIMARY KEY (hb_id, uid)
+);
+CREATE TABLE IF NOT EXISTS kv (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
 """
 
 
@@ -92,6 +127,12 @@ class Store:
             for col in ("open_msg_id", "top_msg_id"):
                 try:
                     self._db.execute(f"ALTER TABLE auctions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
+            # 0.4.0 新增：押宝的每日次数
+            for col, decl in (("yb_date", "TEXT NOT NULL DEFAULT ''"), ("yb_count", "INTEGER NOT NULL DEFAULT 0")):
+                try:
+                    self._db.execute(f"ALTER TABLE wallet ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError:
                     pass
             self._db.commit()
@@ -141,7 +182,7 @@ class Store:
         return cur.rowcount == 1
 
     def set_field(self, uid: str, field: str, value):
-        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count"}
+        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count"}
         self.wallet(uid)
         self._q(f"UPDATE wallet SET {field}=? WHERE uid=?", (value, str(uid)))
 
@@ -258,3 +299,90 @@ class Store:
             self.update_auction(auction_id, price=amount, top_uid=str(uid), top_name=name,
                                 bids=int(a["bids"]) + 1)
             return True, ""
+
+    # ========= 冠名 =========
+
+    def guanming(self, group_id: str) -> sqlite3.Row | None:
+        with self._lock:
+            return self._db.execute("SELECT * FROM guanming WHERE group_id=?", (str(group_id),)).fetchone()
+
+    def set_guanming(self, group_id: str, content: str, uid: str, name: str, paid: int, expire_ts: float):
+        self._q(
+            """INSERT INTO guanming(group_id, content, owner_uid, owner_name, paid, expire_ts)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(group_id) DO UPDATE SET content=excluded.content, owner_uid=excluded.owner_uid,
+                   owner_name=excluded.owner_name, paid=excluded.paid, expire_ts=excluded.expire_ts""",
+            (str(group_id), content, str(uid), name, int(paid), float(expire_ts)),
+        )
+
+    # ========= 口令红包 =========
+
+    def create_hongbao(self, **h) -> int:
+        cur = self._q(
+            """INSERT INTO hongbao(group_id, umo, sender_uid, sender_name, total, fee, shares, password,
+                                   open_msg_id, expire_ts, created)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            (h["group_id"], h["umo"], h["sender_uid"], h["sender_name"], int(h["total"]), int(h["fee"]),
+             h["shares"], h["password"], h.get("open_msg_id", ""), float(h["expire_ts"]), time.time()),
+        )
+        return int(cur.lastrowid)
+
+    def hongbao(self, hb_id: int) -> sqlite3.Row | None:
+        with self._lock:
+            return self._db.execute("SELECT * FROM hongbao WHERE id=?", (int(hb_id),)).fetchone()
+
+    def active_hongbao(self, group_id: str | None = None) -> list[sqlite3.Row]:
+        sql, args = "SELECT * FROM hongbao WHERE status='active'", []
+        if group_id is not None:
+            sql += " AND group_id=?"
+            args.append(str(group_id))
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    def grabs(self, hb_id: int) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute("SELECT * FROM hb_grabs WHERE hb_id=? ORDER BY ts", (int(hb_id),)).fetchall()
+
+    def grab_hongbao(self, hb_id: int, uid: str, name: str) -> tuple[int, int]:
+        """抢一份。返回 (抢到的金币, 剩余份数)；抢过了或抢完了返回 (0, -1)"""
+        import json
+        with self._lock:
+            h = self.hongbao(hb_id)
+            if h is None or h["status"] != "active":
+                return 0, -1
+            if self._db.execute("SELECT 1 FROM hb_grabs WHERE hb_id=? AND uid=?", (int(hb_id), str(uid))).fetchone():
+                return 0, -1
+            shares = json.loads(h["shares"])
+            if not shares:
+                return 0, -1
+            amount = int(shares.pop())
+            self._db.execute("INSERT INTO hb_grabs(hb_id, uid, name, amount, ts) VALUES(?,?,?,?,?)",
+                             (int(hb_id), str(uid), name, amount, time.time()))
+            self._db.execute("UPDATE hongbao SET shares=? WHERE id=?", (json.dumps(shares), int(hb_id)))
+            self._db.commit()
+            self.add_coins(uid, amount)
+            return amount, len(shares)
+
+    def close_hongbao(self, hb_id: int, status: str) -> int:
+        """收尾，返回没抢完退回的金币"""
+        import json
+        with self._lock:
+            h = self.hongbao(hb_id)
+            if h is None or h["status"] != "active":
+                return 0
+            left = sum(int(x) for x in json.loads(h["shares"]))
+            self._db.execute("UPDATE hongbao SET status=?, shares='[]' WHERE id=?", (status, int(hb_id)))
+            self._db.commit()
+            if left:
+                self.add_coins(h["sender_uid"], left)
+            return left
+
+    # ========= 杂项 =========
+
+    def kv_get(self, k: str, default: str = "") -> str:
+        with self._lock:
+            row = self._db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return row["v"] if row else default
+
+    def kv_set(self, k: str, v) -> None:
+        self._q("INSERT INTO kv(k, v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
