@@ -3,6 +3,6 @@ display_name: 辛辛拍卖行
 desc: 辛金的拍卖行：拍卖、引用拍卖、官方拍卖、淘宝鉴定、卖给辛辛、富豪榜、求求老辛
 version: 0.2.0
 author: 菌菌
-repo: "https://github.com/ff302dq-cyber/XinAuction/"
+repo: "https://github.com/ff302dq-cyber/XinAuction"
 support_platforms:
   - aiocqhttp
