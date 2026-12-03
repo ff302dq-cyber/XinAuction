@@ -92,6 +92,12 @@
     "hint": "计费记给拍到的人；话费不足或 bot 重启过时改用模板",
     "default": true
   },
+  "unsold_with_llm": {
+    "description": "流拍文案用模型",
+    "type": "bool",
+    "hint": "流拍时让辛辛现说一句，话费记给发起这场拍卖的人；关掉或话费不足就用模板",
+    "default": true
+  },
   "official_ai_probability": {
     "description": "官方拍品用模型生成的概率（0-100）",
     "type": "int",
