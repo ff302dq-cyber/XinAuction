@@ -19,6 +19,10 @@ from .core.store import Store, today
 # /auc001 500（编号和 auc 连写）走这条；/auc 001 500 走 auc 指令本身
 BID_RE = re.compile(r"^\s*[/_]?\s*auc(\d+)\s+(\d+)\s*$", re.I)
 ARG_BID_RE = re.compile(r"^(\d+)\s+(\d+)$")
+# 想出价但价格没写成整数：auc001 9.9、auc001 五百、auc 001 500元
+BAD_BID_RE = re.compile(r"^\s*[/_]?\s*auc\s*(\d+)\s+(\S+)\s*$", re.I)
+_NUM = "\\d零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟"
+PRICE_LIKE = re.compile(rf"^(?=.*[{_NUM}])[{_NUM}.元块角毛钱金币]+$")
 PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝阁，{p}qian 看金币。"
 
 
@@ -26,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.4.10",
+    "0.4.12",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -67,6 +71,14 @@ class XinAuctionPlugin(Star):
         """配置里登记过的其他 bot：别的都能玩，只有押宝不让碰"""
         uid = str(event.get_sender_id() or "")
         return bool(uid) and uid in set(self._list("bot_uids"))
+
+    @staticmethod
+    def _no(aid: int) -> str:
+        """拍品编号永远三位数：001 到 999 循环使用，同一时间在拍的不会撞号"""
+        return f"{(int(aid) - 1) % 999 + 1:03d}"
+
+    def _bad_bid_tip(self, no: str) -> str:
+        return f"金币只有整数，出价写成 {self._p()}auc{int(no) % 1000:03d} 500 这样，价格只写纯数字，不带小数点和单位。"
 
     def _p(self) -> str:
         """提示语里写的指令前缀，跟辛辛的唤醒词保持一致"""
@@ -203,10 +215,10 @@ class XinAuctionPlugin(Star):
                 if not a["warned"]:
                     self.store.update_auction(aid, warned=1)
                     if a["top_uid"]:
-                        await self._say_a(a, f"{aid:03d} 号“{a['name']}”还剩 1 分钟，当前 {a['price']} 金币（{a['top_name']}）。",
+                        await self._say_a(a, f"{self._no(aid)} 号“{a['name']}”还剩 1 分钟，当前 {a['price']} 金币（{a['top_name']}）。",
                                         a["top_msg_id"] or a["open_msg_id"])
                     else:
-                        await self._say_a(a, f"{aid:03d} 号“{a['name']}”还剩 1 分钟，还没人出价。起拍 {a['start_price']} 金币。",
+                        await self._say_a(a, f"{self._no(aid)} 号“{a['name']}”还剩 1 分钟，还没人出价。起拍 {a['start_price']} 金币。",
                                         a["open_msg_id"])
                 await asyncio.sleep(max(0.5, left))
         except asyncio.CancelledError:
@@ -218,7 +230,7 @@ class XinAuctionPlugin(Star):
         a = self.store.auction(aid)
         if a is None or a["status"] != "active":
             return
-        no = f"{aid:03d}"
+        no = self._no(aid)
         if not a["top_uid"]:
             self.store.update_auction(aid, status="unsold")
             if a["item_id"]:
@@ -264,8 +276,13 @@ class XinAuctionPlugin(Star):
     @filter.event_message_type(filter.EventMessageType.ALL, priority=100000)
     async def on_bid_message(self, event: AstrMessageEvent):
         """接住 /auc001 500 这种编号连写的出价"""
-        m = BID_RE.match(str(event.message_str or ""))
+        text = str(event.message_str or "")
+        m = BID_RE.match(text)
         if not m:
+            bad = BAD_BID_RE.match(text)
+            if bad and not text.strip().lower().lstrip("/_").startswith("auc ") and PRICE_LIKE.match(bad.group(2)):
+                event.stop_event()
+                yield self._r(event, self._bad_bid_tip(bad.group(1)))
             return
         event.stop_event()
         async for r in self._bid(event, int(m.group(1)), int(m.group(2))):
@@ -277,8 +294,16 @@ class XinAuctionPlugin(Star):
         if not gid:
             yield self._r(event, PRIVATE_TIP.format(p=self._p()))
             return
-        a = self.store.auction(aid)
-        no = f"{aid:03d}"
+        code = aid
+        no = f"{code:03d}" if code < 1000 else str(code)
+        a = self.store.auction_by_code(gid, code) if 1 <= code <= 999 else None
+        if a is None:
+            a = self.store.last_by_code(gid, code) if 1 <= code <= 999 else None
+            if a is not None:
+                yield self._r(event, f"{no} 号已经落槌了。")
+                return
+        if a is not None:
+            aid = int(a["id"])
         if a is None or a["group_id"] != gid:
             yield self._r(event, f"没睡醒吧？本群没有 {no} 号拍品。")
             return
@@ -385,6 +410,11 @@ class XinAuctionPlugin(Star):
         if m:
             async for r in self._bid(event, int(m.group(1)), int(m.group(2))):
                 yield r
+            return
+        gid_any = str(event.get_group_id() or "")
+        bad = re.match(r"^(\d{1,3})\s+(\S+)$", args)
+        if bad and PRICE_LIKE.match(bad.group(2)) and gid_any and self.store.auction_by_code(gid_any, int(bad.group(1))) is not None:
+            yield self._r(event, self._bad_bid_tip(bad.group(1)))
             return
         gid = str(event.get_group_id() or "")
         if not gid:
@@ -505,7 +535,7 @@ class XinAuctionPlugin(Star):
         )
         self._open_events[aid] = event
         self._schedule(aid)
-        no = f"{aid:03d}"
+        no = self._no(aid)
         head = "辛辛拍卖行官方拍品" if kind == "official" else f"收到【{seller_name}】的拍品"
         yield self._r(event,
             f"{head}，编号 {no}：“{name}”\n{comment}\n"

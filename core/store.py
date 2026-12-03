@@ -249,6 +249,19 @@ class Store:
         )
         return int(cur.lastrowid)
 
+    def auction_by_code(self, group_id: str, code: int) -> sqlite3.Row | None:
+        """按三位编号找本群正在拍的那一场（编号 001 到 999 循环使用）"""
+        with self._lock:
+            return self._db.execute(
+                "SELECT * FROM auctions WHERE group_id=? AND status='active' AND ((id - 1) % 999 + 1)=? "
+                "ORDER BY id DESC LIMIT 1", (str(group_id), int(code))).fetchone()
+
+    def last_by_code(self, group_id: str, code: int) -> sqlite3.Row | None:
+        with self._lock:
+            return self._db.execute(
+                "SELECT * FROM auctions WHERE group_id=? AND ((id - 1) % 999 + 1)=? ORDER BY id DESC LIMIT 1",
+                (str(group_id), int(code))).fetchone()
+
     def auction(self, auction_id: int) -> sqlite3.Row | None:
         with self._lock:
             return self._db.execute("SELECT * FROM auctions WHERE id=?", (int(auction_id),)).fetchone()
