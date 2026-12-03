@@ -12,6 +12,18 @@
     "hint": "辛辛的回复里提到指令时写成什么样，比如 _auc001 价格。跟辛辛的唤醒词保持一致就行",
     "default": "_"
   },
+  "fail_to_private": {
+    "description": "失败提示发小窗",
+    "type": "bool",
+    "default": true,
+    "hint": "出价不够、钱不够、冷却中、格式写错、没过审这类失败提示，改成私聊发给本人，群里只发成功的结果。私聊里玩和别的小天干触发的照旧原地回复"
+  },
+  "fail_private_fallback": {
+    "description": "小窗发不出去时退回群里",
+    "type": "bool",
+    "default": false,
+    "hint": "QQ 不让给非好友发临时会话时会发不出去。关着就直接不说话，开着就退回群里引用回复"
+  },
   "bot_uids": {
     "description": "其他 bot 的 QQ 号",
     "type": "list",
