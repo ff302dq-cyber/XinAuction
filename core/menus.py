@@ -23,7 +23,7 @@ def shop_text(p: str, gm_line: str, gm_price: int, c) -> str:
 跟我比点，各掷一颗骰子，你的点大就赢一倍，平局算我赢。
 {p}slot 金额
 老虎机，三格从十天干里滚。两格一样拿回两倍，三格一样拿回十倍，三个辛拿回一百倍再加整个奖池。
-单注 {c("yb_min_bet", 200)} 到 {c("yb_max_bet", 5000)} 金币。群里每人每 {c("yb_cooldown_minutes", 5)} 分钟只能押一次，私聊我不限时间。群聊私聊加起来每天最多 {c("yb_daily_limit", 30)} 次。当天押过宝的人不能领救济金。"""
+单注 {c("yb_min_bet", 200)} 到 {c("yb_max_bet", 5000)} 金币。群里每人每 {c("yb_cooldown_minutes", 5)} 分钟只能押一次，私聊我不限时间。群聊私聊加起来每天最多 {c("yb_daily_limit", 30)} 次。"""
 
 
 def help_text(p: str, c) -> str:
@@ -41,9 +41,9 @@ def help_text(p: str, c) -> str:
 {p}xs - 让我巡视你的藏宝阁，看上了就开价，每天 {c("xs_daily_limit", 3)} 次
 {p}mai - 接受我巡视时的开价，把东西卖给我
 {p}sell 12 - 把 12号藏品按估价的 {c("sell_ratio", 60)}% 卖给我
-{p}rob - 抢劫我，比力气，赢了抢 {c("rob_min_amount", 5000)} 到 {c("rob_max_amount", 8000)}，输了赔同样多，{c("rob_cooldown_hours", 48)} 小时一次
+{p}rob - 抢劫我，比力气，赢了抢 {c("rob_min_amount", 5000)} 到 {c("rob_max_amount", 8000)}，输了赔同样多但至少给你留 {c("rob_keep_floor", 1000)}，{c("rob_cooldown_hours", 48)} 小时一次
 {p}qiu 求饶的话 - 求我施舍点金币，给不给看我心情，每天 {c("qiu_daily_limit", 1)} 次
-{p}jiuji - 金币低于 {c("jiuji_threshold", 100)} 时领救济金，每天一次
+{p}jiuji - 金币低于 {c("jiuji_threshold", 100)} 时领救济金，每天 {c("jiuji_daily_limit", 1)} 次
 发出口令 - 抢别人发的口令红包
 
 【花钱的玩法】

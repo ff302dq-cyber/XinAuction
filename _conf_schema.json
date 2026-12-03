@@ -210,6 +210,12 @@
     "hint": "每天最多领一次",
     "default": 500
   },
+  "jiuji_daily_limit": {
+    "description": "救济金每人每天几次",
+    "type": "int",
+    "hint": "0 表示不限",
+    "default": 1
+  },
   "qiu_probability": {
     "description": "求求老辛给钱的概率（%）",
     "type": "int",
@@ -342,11 +348,6 @@
     "hint": "群聊私聊加起来算，0 表示不限",
     "default": 30
   },
-  "yb_block_jiuji": {
-    "description": "当天押过宝不能领救济",
-    "type": "bool",
-    "default": true
-  },
   "slot_pool_pct": {
     "description": "老虎机输的钱进奖池的比例（%）",
     "type": "int",
@@ -429,8 +430,14 @@
   "rob_min_coins": {
     "description": "抢劫门槛（金币）",
     "type": "int",
-    "hint": "手里少于这么多不让抢，免得穷光蛋白抢不赔；0 不设门槛",
-    "default": 3000
+    "hint": "手里少于这么多不让抢；0 不设门槛",
+    "default": 5000
+  },
+  "rob_keep_floor": {
+    "description": "抢劫输了至少留多少",
+    "type": "int",
+    "hint": "输了最多赔到只剩这么多，不会一把清零",
+    "default": 1000
   },
   "rob_min_amount": {
     "description": "抢劫金额下限",
@@ -441,5 +448,11 @@
     "description": "抢劫金额上限",
     "type": "int",
     "default": 8000
+  },
+  "give_admins": {
+    "description": "能用 _give 发钱的人",
+    "type": "list",
+    "hint": "_give 本来就只有 AstrBot 管理员能用；这里再填 QQ 号的话，就只认这几位，其他管理员也用不了",
+    "default": []
   }
 }

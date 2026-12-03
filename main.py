@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.3",
+    "0.5.5",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -732,6 +732,51 @@ class XinAuctionPlugin(Star):
         part = [(u, c or n) for u, c, n in members if (c and low in c.lower()) or (n and low in n.lower())]
         return list(dict.fromkeys(part))
 
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("give")
+    async def cmd_give(self, event: AstrMessageEvent):
+        """管理员发钱：_give @某人 500，钱凭空发出，不从任何人兜里扣"""
+        event.stop_event()
+        allow = set(self._list("give_admins"))
+        if allow and str(event.get_sender_id()) not in allow:
+            return  # 配置里指定了人，就只认这几位
+        p = self._p()
+        usage = f"发钱写成 {p}give @某人 金额，可以一次艾特好几个人，也可以写群名片或 QQ 号。"
+        self_id = str(event.get_self_id() or "")
+        targets = []
+        for c in getattr(event.message_obj, "message", None) or []:
+            if type(c).__name__ != "At":
+                continue
+            qq = str(getattr(c, "qq", "") or getattr(c, "target", "") or "").strip()
+            if qq and qq != self_id and qq.lower() != "all":
+                targets.append((qq, str(getattr(c, "name", "") or "").strip()))
+        m = re.match(r"^(.*?)\s*(\d+)\s*$", self._args(event, "give"), re.S)
+        if not m or int(m.group(2)) <= 0:
+            yield self._r(event, usage)
+            return
+        amount, who = int(m.group(2)), re.sub(r"^[@＠]\s*", "", m.group(1).strip()).strip()
+        if not targets and who:
+            if re.fullmatch(r"\d{5,12}", who):
+                targets = [(who, "")]
+            elif event.get_group_id():
+                found = await self._find_member(event, str(event.get_group_id()), who)
+                if len(found) > 1:
+                    names = "、".join(f"{n}（尾号{u[-4:]}）" for u, n in found[:4])
+                    yield self._r(event, f"叫这个名字的不止一个：{names}。写全一点，或者直接写 QQ 号。")
+                    return
+                targets = found
+        targets = list(dict.fromkeys(targets))
+        if not targets:
+            yield self._r(event, usage)
+            return
+        lines = []
+        for to_uid, to_name in targets:
+            w = self.store.wallet(to_uid, to_name)
+            show = w["name"] if w["name"] and w["name"] != to_uid else (to_name or to_uid)
+            got = self.store.add_coins(to_uid, amount)
+            lines.append(f"【辛辛给 {show} 发了 {amount} 金币，{show} 现在有 {got}】")
+        yield self._r(event, "这笔算我请的，拿去。\n" + "\n".join(lines))
+
     @filter.command("remit")
     async def cmd_remit(self, event: AstrMessageEvent):
         """转账：_remit @某人 500"""
@@ -815,7 +860,7 @@ class XinAuctionPlugin(Star):
 
     @filter.command("jiuji")
     async def cmd_jiuji(self, event: AstrMessageEvent):
-        """救济金：快破产时每天领一次"""
+        """救济金：快破产时领，每天次数可改"""
         event.stop_event()
         if not event.get_group_id():
             yield self._r(event, PRIVATE_TIP.format(p=self._p()))
@@ -826,13 +871,13 @@ class XinAuctionPlugin(Star):
         if int(w["coins"]) >= line:
             yield self._r(event, f"你还有 {w['coins']} 金币，这可不叫穷。低于 {line} 再来领救济。")
             return
-        if w["jiuji_date"] == today():
-            yield self._r(event, "今天已经领过了。")
-            return
-        if self.config.get("yb_block_jiuji", True) and w["yb_date"] == today() and int(w["yb_count"]) > 0:
-            yield self._r(event, "今天押过宝的人还想领救济？输光了就老实待着，明天再来。")
+        count = int(w["jiuji_count"]) if w["jiuji_date"] == today() else 0
+        limit = self._int("jiuji_daily_limit", 1)
+        if limit > 0 and count >= limit:
+            yield self._r(event, "今天已经领过了。" if limit == 1 else f"今天已经领了 {limit} 次，明天再来。")
             return
         self.store.set_field(uid, "jiuji_date", today())
+        self.store.set_field(uid, "jiuji_count", count + 1)
         left = self.store.add_coins(uid, self._int("jiuji_amount", 500))
         yield self._r(event, f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。")
 
@@ -1337,7 +1382,7 @@ class XinAuctionPlugin(Star):
             h, m = int(wait // 3600), int(wait % 3600 // 60)
             yield self._r(event, f"上次的账还没跟你算完呢，{h} 小时 {m} 分后再来。")
             return
-        need = self._int("rob_min_coins", 3000)
+        need = self._int("rob_min_coins", 5000)
         coins = int(w["coins"])
         if coins < need:
             yield self._r(event, f"就你这点身家也想抢我？攒够 {need} 金币再来，输了好歹赔得起。")
@@ -1350,7 +1395,8 @@ class XinAuctionPlugin(Star):
             left = self.store.add_coins(uid, amount)
             yield self._r(event, f"{head}\n{random.choice(T.T_ROB_WIN)}\n【抢到 {amount} 金币，现在有 {left}】")
         elif me < xin:
-            lost = min(amount, coins)
+            # 输了最多赔到只剩保底，不会一把清零
+            lost = max(0, min(amount, coins - self._int("rob_keep_floor", 1000)))
             left = self.store.add_coins(uid, -lost)
             yield self._r(event, f"{head}\n{random.choice(T.T_ROB_LOSE)}\n【赔了 {lost} 金币，现在有 {left}】")
         else:
