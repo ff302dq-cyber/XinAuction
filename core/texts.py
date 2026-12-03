@@ -19,15 +19,19 @@ from .items import ITEMS  # noqa: E402
 CATEGORIES = list(ITEMS.keys())
 
 
-def roll_grade() -> tuple[str, int]:
+# 上面的估价是按淘一次 200 金币设计的；淘宝价改了，估价按同样的倍数放大缩小
+BASE_TB_COST = 200
+
+
+def roll_grade(scale: float = 1.0) -> tuple[str, int]:
     names = [g[0] for g in GRADES]
     weights = [g[1] for g in GRADES]
     grade = random.choices(names, weights, k=1)[0]
     lo, hi = next((g[2], g[3]) for g in GRADES if g[0] == grade)
-    value = random.randint(lo, hi)
+    value = random.randint(lo, hi) * max(0.01, scale)
     # 取个整，看着像估价
     step = 5 if value < 100 else 10 if value < 1000 else 50
-    return grade, max(step, round(value / step) * step)
+    return grade, int(max(step, round(value / step) * step))
 
 
 STYLE = (
@@ -216,3 +220,56 @@ T_SLOT_JACKPOT = "三个辛！本公子的脸面都押在这台机器上了，�
 
 T_HB_BEST = ["手气最佳，今天出门记得买彩票。", "抢得最多，脸皮也最厚。"]
 T_HB_WORST = ["手气最惨，这点钱还不够买根冰棍。", "垫底了，下次手速快点。"]
+
+
+# ========= 巡视藏宝阁 =========
+
+# (档位, 权重, 最低倍数, 最高倍数)：先抽中一件，再抽开价档位
+XS_TIERS = [
+    ("惊艳", 15, 2.0, 5.0),
+    ("正常", 45, 0.8, 1.2),
+    ("苍蝇腿", 40, 0.05, 0.25),
+]
+XS_TIER_HINT = {
+    "惊艳": "你一眼就看上了，开出远高于估价的惊艳价格，语气里藏不住喜欢，但嘴上还要端着。",
+    "正常": "你觉得还行，按差不多的价格收，语气平淡，挑点小毛病。",
+    "苍蝇腿": "你很嫌弃，只肯给一点点小钱打发，语气刻薄，但苍蝇腿也是肉，劝对方别嫌少。",
+}
+
+
+def xunshi_prompt(owner: str, name: str, look: str, truth: str, grade: str, value: int, tier: str, price: int) -> str:
+    detail = "，".join(x for x in (look, truth, grade) if x)
+    return f"""你在巡视群友【{owner}】的藏宝阁，看上了一件东西：“{name}”{('（' + detail + '）') if detail else ''}，估价 {value} 金币。
+你打算出 {price} 金币收走它。{XS_TIER_HINT[tier]}
+针对这件东西本身说一两句开价的话，不超过60字。不要写具体金额，金额系统会另外写。只输出你说的话。"""
+
+
+T_XS_EMPTY = "藏宝阁空空如也，你让我巡视什么？先去淘点东西回来。"
+T_XS_NOTHING = [
+    "转了一圈，全是破烂，没一件入得了我的眼。",
+    "就这些？我连手都懒得伸。",
+    "看完了。下次多攒点像样的东西再叫我。",
+    "一件都看不上，你的品味还得练。",
+]
+T_XS_LINE = {
+    "惊艳": ["这件……倒是有点意思，我要了。", "眼光不错嘛，这件归我。"],
+    "正常": ["这件还凑合，按行价收了。", "勉强能用，给你个公道价。"],
+    "苍蝇腿": ["这玩意儿也就值几个铜板，拿着吧。", "看你可怜，随便给点。苍蝇腿也是肉。"],
+}
+
+# ========= 抢劫辛辛 =========
+
+T_ROB_WIN = [
+    "……被你得手了。今天算你狠，下次可没这么好运。",
+    "你、你给我等着！本公子迟早讨回来。",
+    "钱你拿走，脸我先记下了。",
+]
+T_ROB_LOSE = [
+    "就这点力气也敢来抢我？罚款拿来。",
+    "我练袖箭的时候你还在玩泥巴呢。",
+    "抢劫未遂，赔钱，这是规矩。",
+]
+T_ROB_TIE = [
+    "僵持半天谁也没占到便宜，各回各家。",
+    "势均力敌？算了，今天不跟你计较。",
+]

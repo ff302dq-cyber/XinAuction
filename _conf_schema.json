@@ -183,7 +183,8 @@
   "tb_cost": {
     "description": "淘宝一次的金币",
     "type": "int",
-    "default": 200
+    "default": 200,
+    "hint": "宝物估价会跟着按比例放大：设计时淘一次是 200，改成 1000 估价就整体乘 5"
   },
   "tb_daily_limit": {
     "description": "每人每天淘宝次数",
@@ -242,10 +243,11 @@
     "type": "int",
     "default": 2000
   },
-  "qiu_cooldown_hours": {
-    "description": "求钱冷却（小时）",
+  "qiu_daily_limit": {
+    "description": "求老辛每人每天几次",
     "type": "int",
-    "default": 24
+    "hint": "0 表示不限",
+    "default": 1
   },
   "banned_words": {
     "description": "禁用词表",
@@ -329,15 +331,15 @@
     "default": 5000
   },
   "yb_cooldown_minutes": {
-    "description": "押宝冷却（分钟）",
+    "description": "群聊押宝冷却（分钟）",
     "type": "int",
-    "hint": "每人押一次之后要等多久才能再押，防刷屏；0 不限",
+    "hint": "群里每人押一次之后要等几分钟才能再押，想填几就填几，0 不限。私聊押宝不受冷却，只受每天次数限制",
     "default": 5
   },
   "yb_daily_limit": {
     "description": "押宝每人每天几次",
     "type": "int",
-    "hint": "0 表示不限",
+    "hint": "群聊私聊加起来算，0 表示不限",
     "default": 30
   },
   "yb_block_jiuji": {
@@ -371,5 +373,73 @@
     "type": "int",
     "hint": "从转账人那边额外扣，0 就是不收",
     "default": 0
+  },
+  "xin_names": {
+    "description": "辛辛的名字",
+    "type": "list",
+    "hint": "_remit 后面写这些名字（或者直接艾特辛辛），就是给辛辛上供，钱直接收走",
+    "default": [
+      "辛",
+      "辛辛",
+      "老辛",
+      "牢辛",
+      "辛金",
+      "辛bot",
+      "辛哥哥"
+    ]
+  },
+  "xs_daily_limit": {
+    "description": "巡视每人每天几次",
+    "type": "int",
+    "hint": "0 表示不限",
+    "default": 3
+  },
+  "xs_cooldown_minutes": {
+    "description": "巡视冷却（分钟）",
+    "type": "int",
+    "default": 5
+  },
+  "xs_offer_minutes": {
+    "description": "巡视开价有效期（分钟）",
+    "type": "int",
+    "default": 10,
+    "hint": "辛辛巡视开价以后，群友要在这么多分钟内回 _mai 才算成交"
+  },
+  "xs_base_pct": {
+    "description": "巡视看上东西的基础概率（%）",
+    "type": "int",
+    "hint": "藏宝阁里每多一件东西，概率再加下面那一项",
+    "default": 30
+  },
+  "xs_per_item_pct": {
+    "description": "每多一件藏品加多少概率（%）",
+    "type": "int",
+    "default": 6
+  },
+  "xs_max_pct": {
+    "description": "巡视看上东西的概率上限（%）",
+    "type": "int",
+    "default": 90
+  },
+  "rob_cooldown_hours": {
+    "description": "抢劫冷却（小时）",
+    "type": "int",
+    "default": 48
+  },
+  "rob_min_coins": {
+    "description": "抢劫门槛（金币）",
+    "type": "int",
+    "hint": "手里少于这么多不让抢，免得穷光蛋白抢不赔；0 不设门槛",
+    "default": 3000
+  },
+  "rob_min_amount": {
+    "description": "抢劫金额下限",
+    "type": "int",
+    "default": 5000
+  },
+  "rob_max_amount": {
+    "description": "抢劫金额上限",
+    "type": "int",
+    "default": 8000
   }
 }

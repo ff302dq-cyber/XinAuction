@@ -131,7 +131,12 @@ class Store:
                     pass
             # 0.4.0 新增：押宝的每日次数
             for col, decl in (("yb_date", "TEXT NOT NULL DEFAULT ''"), ("yb_count", "INTEGER NOT NULL DEFAULT 0"),
-                              ("yb_ts", "REAL NOT NULL DEFAULT 0")):
+                              ("yb_ts", "REAL NOT NULL DEFAULT 0"),
+                              # 0.5.0 新增：巡视和抢劫
+                              ("xs_date", "TEXT NOT NULL DEFAULT ''"), ("xs_count", "INTEGER NOT NULL DEFAULT 0"),
+                              ("xs_ts", "REAL NOT NULL DEFAULT 0"), ("rob_ts", "REAL NOT NULL DEFAULT 0"),
+                              # 0.5.2 新增：求老辛改成每日次数
+                              ("qiu_date", "TEXT NOT NULL DEFAULT ''"), ("qiu_count", "INTEGER NOT NULL DEFAULT 0")):
                 try:
                     self._db.execute(f"ALTER TABLE wallet ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError:
@@ -183,7 +188,7 @@ class Store:
         return cur.rowcount == 1
 
     def set_field(self, uid: str, field: str, value):
-        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count", "yb_ts"}
+        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count", "yb_ts", "xs_date", "xs_count", "xs_ts", "rob_ts", "qiu_date", "qiu_count"}
         self.wallet(uid)
         self._q(f"UPDATE wallet SET {field}=? WHERE uid=?", (value, str(uid)))
 
@@ -218,6 +223,13 @@ class Store:
             return self._db.execute(
                 "SELECT * FROM items WHERE owner=? AND status IN ('own','escrow') ORDER BY id DESC LIMIT ?",
                 (str(owner), limit),
+            ).fetchall()
+
+    def owned_items(self, owner: str) -> list[sqlite3.Row]:
+        """藏宝阁里能卖的东西（不含正在拍卖的）"""
+        with self._lock:
+            return self._db.execute(
+                "SELECT * FROM items WHERE owner=? AND status='own' ORDER BY id", (str(owner),)
             ).fetchall()
 
     def latest_unappraised(self, owner: str) -> sqlite3.Row | None:
