@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.15",
+    "0.5.16",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -165,9 +165,7 @@ class XinAuctionPlugin(Star):
     async def _say(self, umo: str, text: str, reply_to: str = "", gid: str = "", head: str = ""):
         limit = self._int("fold_min_chars", 40)
         if gid and head and limit > 0 and len(text) > limit and getattr(self, "_bot", None) is not None:
-            tail = self._tail(gid)
-            body = text + ("\n" + tail if tail else "")
-            if await self._forward(self._bot, self._self_id, gid, "", head, [body]):
+            if await self._forward(self._bot, self._self_id, gid, "", head, [text], self._tail(gid)):
                 return
         tail = self._tail(gid) if gid else ""
         if tail:
@@ -218,31 +216,53 @@ class XinAuctionPlugin(Star):
     def _head(self, label: str, who: str) -> str:
         return f"{label}-【{who}】" if who else label
 
-    async def _forward(self, bot, self_id: str, gid: str, uid: str, head: str, texts: list[str]) -> bool:
-        """发一条合并转发。第一行是 类型-【群名片】，折叠时一眼能看到；发成功返回 True"""
+    async def _forward(self, bot, self_id: str, gid: str, uid: str, head: str, texts: list[str],
+                       tail: str = "") -> bool:
+        """发一条合并转发，发成功返回 True。
+        卡片标题写 类型-【群名片】，标题下面露出正文开头两行，点开才是全文。
+        协议端不认自定义卡片的话，退回普通合并转发，这时把 类型-【群名片】 塞进正文第一行"""
         if bot is None:
             return False
         import astrbot.api.message_components as Comp
 
-        texts = [t for t in texts if str(t).strip()]
+        texts = [str(t) for t in texts if str(t).strip()]
         if not texts:
             return False
-        texts[0] = f"{head}\n{texts[0]}"
         name = str(self.config.get("fold_node_name", "辛") or "辛")
-        nodes = [Comp.Node(uin=str(self_id or "0"), name=name, content=[Comp.Plain(text=t)]) for t in texts]
-        payload = await Comp.Nodes(nodes=nodes).to_dict()
-        if gid:
-            payload["group_id"] = gid
-            action = "send_group_forward_msg"
-        else:
-            payload["user_id"] = uid
-            action = "send_private_forward_msg"
-        # 有的协议端支持自定义卡片外观，标题和第一行都换成 类型-【群名片】；不支持的话去掉再发一次
-        fancy = {"source": head, "news": [{"text": head}], "prompt": head}
+        # 卡片上露两行：正文第一句，再加一条【】结算行（输赢、到账这种），没有就用第二句。
+        # 第一行要是 辛辛拍卖行-富豪榜 这种跟标题重复的，就跳过
+        label = head.split("-【")[0]
+        lines = [ln.strip() for ln in "\n".join(texts).split("\n") if ln.strip()]
+        if len(lines) > 1 and label and label in lines[0]:
+            lines = lines[1:]
+        preview = lines[:1]
+        rest = lines[1:]
+        sys_line = next((ln for ln in rest if ln.startswith("【") and re.search(r"\d", ln)), None)
+        if sys_line or rest:
+            preview.append(sys_line or rest[0])
+        news = [{"text": clip(ln, 40)} for ln in preview] or [{"text": head}]
+
+        async def build(body: list[str]) -> dict:
+            body = list(body)
+            if tail:
+                body[-1] = body[-1] + "\n" + tail
+            nodes = [Comp.Node(uin=str(self_id or "0"), name=name, content=[Comp.Plain(text=t)]) for t in body]
+            payload = await Comp.Nodes(nodes=nodes).to_dict()
+            if gid:
+                payload["group_id"] = gid
+            else:
+                payload["user_id"] = uid
+            return payload
+
+        action = "send_group_forward_msg" if gid else "send_private_forward_msg"
         api = getattr(bot, "api", bot)
-        for extra in (fancy, {}):
+        tries = [
+            (texts, {"source": head, "news": news, "prompt": head}),
+            ([f"{head}\n{texts[0]}"] + texts[1:], {}),
+        ]
+        for body, extra in tries:
             try:
-                result = await api.call_action(action, **payload, **extra)
+                result = await api.call_action(action, **(await build(body)), **extra)
                 if isinstance(result, dict) and result.get("retcode") not in (None, 0, "0"):
                     raise RuntimeError(str(result))
                 return True
@@ -251,16 +271,15 @@ class XinAuctionPlugin(Star):
         return False
 
     async def _fold(self, event, texts: list[str], label: str = "", who: str = ""):
-        """长内容用合并转发折叠起来，一段一个节点；发不出去就退回普通消息"""
+        """长内容用合并转发折叠起来，一段一个节点；发不出去就退回普通消息。
+        who 传 "-" 表示标题只写类型、不带名字"""
         self._bot = event.bot
         gid = str(event.get_group_id() or "")
-        head = self._head(label or self._label(event), who or self._card(event))
+        who = "" if who == "-" else (who or self._card(event))
+        head = self._head(label or self._label(event), who)
         tail = self._tail(gid) if gid else ""
-        parts = [t for t in texts if str(t).strip()]
-        if tail and parts:
-            parts[-1] = parts[-1] + "\n" + tail
         ok = await self._forward(event.bot, str(event.get_self_id() or "0"), gid,
-                                 str(event.get_sender_id()), head, list(parts))
+                                 str(event.get_sender_id()), head, texts, tail)
         if ok:
             return None
         return self._r(event, "\n\n".join(t for t in texts if str(t).strip()))
@@ -803,7 +822,7 @@ class XinAuctionPlugin(Star):
         for i, r in enumerate(rows, 1):
             total = int(r["coins"]) + int(r["treasure"])
             lines.append(f"{i}. {r['name']}　{total}（金币 {r['coins']}＋藏品 {r['treasure']}）")
-        res = await self._fold(event, ["\n".join(lines)], "富豪榜")
+        res = await self._fold(event, ["\n".join(lines)], "富豪榜", "-")
         if res is not None:
             yield res
 
