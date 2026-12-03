@@ -26,7 +26,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.4.3",
+    "0.4.9",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -62,6 +62,11 @@ class XinAuctionPlugin(Star):
         if self.config.get("use_builtin_items", True):
             pool += [x for x in ALL_ITEMS if x not in pool]
         return pool or ["一件说不清来历的东西"]
+
+    def _is_bot(self, event) -> bool:
+        """配置里登记过的其他 bot：别的都能玩，只有押宝不让碰"""
+        uid = str(event.get_sender_id() or "")
+        return bool(uid) and uid in set(self._list("bot_uids"))
 
     def _p(self) -> str:
         """提示语里写的指令前缀，跟辛辛的唤醒词保持一致"""
@@ -113,6 +118,33 @@ class XinAuctionPlugin(Star):
             await self.context.send_message(umo, MessageChain(chain))
         except Exception as e:
             logger.warning(f"[拍卖行] 发消息失败: {e}")
+
+    async def _fold(self, event, texts: list[str]):
+        """长内容用合并转发折叠起来，一段一个节点；发不出去就退回普通消息"""
+        texts = [t for t in texts if str(t).strip()]
+        result = None
+        try:
+            import astrbot.api.message_components as Comp
+
+            bot_id = str(event.get_self_id() or "0")
+            name = str(self.config.get("fold_node_name", "辛") or "辛")
+            nodes = [Comp.Node(uin=bot_id, name=name, content=[Comp.Plain(text=t)]) for t in texts]
+            payload = await Comp.Nodes(nodes=nodes).to_dict()
+            gid = str(event.get_group_id() or "")
+            if gid:
+                payload["group_id"] = gid
+                action = "send_group_forward_msg"
+            else:
+                payload["user_id"] = str(event.get_sender_id())
+                action = "send_private_forward_msg"
+            api = getattr(event.bot, "api", event.bot)
+            result = await api.call_action(action, **payload)
+            if isinstance(result, dict) and result.get("retcode") not in (None, 0, "0"):
+                raise RuntimeError(str(result))
+            return None
+        except Exception as e:
+            logger.warning(f"[拍卖行] 合并转发失败，改发普通消息: {e}")
+            return self._r(event, "\n\n".join(texts))
 
     async def _say_a(self, a, text: str, reply_to: str = ""):
         """拍卖、红包这类有群号的公告：顺带挂上本群的冠名小尾巴"""
@@ -600,7 +632,12 @@ class XinAuctionPlugin(Star):
             else:
                 tag = f"（{it['value']} 金币）"
             lines.append(f"{it['id']}号 {it['name']}{tag}")
-        yield self._r(event, "\n".join(lines))
+        if len(lines) > self._int("fold_cang_lines", 6):
+            res = await self._fold(event, ["\n".join(lines)])
+            if res is not None:
+                yield res
+        else:
+            yield self._r(event, "\n".join(lines))
 
     @filter.command("rich")
     async def cmd_rich(self, event: AstrMessageEvent):
@@ -617,9 +654,57 @@ class XinAuctionPlugin(Star):
         for i, r in enumerate(rows, 1):
             total = int(r["coins"]) + int(r["treasure"])
             lines.append(f"{i}. {r['name']}　{total}（金币 {r['coins']}＋藏品 {r['treasure']}）")
-        yield self._r(event, "\n".join(lines))
+        res = await self._fold(event, ["\n".join(lines)])
+        if res is not None:
+            yield res
 
     # ========= 救济 / 求老辛 =========
+
+    @filter.command("remit")
+    async def cmd_remit(self, event: AstrMessageEvent):
+        """转账：_remit @某人 500"""
+        event.stop_event()
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            yield self._r(event, PRIVATE_TIP.format(p=self._p()))
+            return
+        p = self._p()
+        usage = f"转账写成 {p}remit @某人 金额，remit 后面带空格，金额只写纯数字，比如 {p}remit @小明 500。"
+        self_id = str(event.get_self_id() or "")
+        targets = []
+        for c in getattr(event.message_obj, "message", None) or []:
+            if type(c).__name__ != "At":
+                continue
+            qq = str(getattr(c, "qq", "") or getattr(c, "target", "") or "").strip()
+            if qq and qq != self_id and qq.lower() != "all":
+                targets.append((qq, str(getattr(c, "name", "") or "").strip()))
+        nums = re.findall(r"(?<![\d.])(\d+)(?![\d.])", self._args(event, "remit"))
+        if not targets and len(nums) >= 2 and len(nums[0]) >= 5:
+            targets = [(nums[0], "")]  # 没 @ 的话也认 QQ 号
+            nums = nums[1:]
+        if len(targets) != 1 or not nums:
+            yield self._r(event, usage)
+            return
+        to_uid, to_name = targets[0]
+        amount = int(nums[-1])
+        uid, name = str(event.get_sender_id()), self._name(event)
+        if to_uid == uid:
+            yield self._r(event, "左手倒右手，有意思吗？")
+            return
+        lo = self._int("remit_min", 1)
+        if amount < lo:
+            yield self._r(event, f"最少转 {lo} 金币。")
+            return
+        self.store.wallet(uid, name)
+        fee = math.floor(amount * self._int("remit_fee_pct", 0) / 100)
+        if not self.store.try_spend(uid, amount + fee):
+            yield self._r(event, f"你只有 {self.store.coins(uid)} 金币，转不起这么多。")
+            return
+        w = self.store.wallet(to_uid, to_name)
+        to_show = w["name"] if w["name"] and w["name"] != to_uid else (to_name or to_uid)
+        got = self.store.add_coins(to_uid, amount)
+        fee_txt = f"，手续费 {fee}" if fee else ""
+        yield self._r(event, f"【{name} 给 {to_show} 转了 {amount} 金币{fee_txt}，{name} 还剩 {self.store.coins(uid)}，{to_show} 现在有 {got}】")
 
     @filter.command("jiuji")
     async def cmd_jiuji(self, event: AstrMessageEvent):
@@ -690,7 +775,9 @@ class XinAuctionPlugin(Star):
     async def cmd_xinhelp(self, event: AstrMessageEvent):
         """列出拍卖行的全部指令"""
         event.stop_event()
-        yield self._r(event, help_text(self._p(), self._c))
+        r = await self._fold(event, help_text(self._p(), self._c).split("\n\n"))
+        if r is not None:
+            yield r
 
     @filter.command("shop")
     async def cmd_shop(self, event: AstrMessageEvent):
@@ -705,7 +792,9 @@ class XinAuctionPlugin(Star):
             line = f"当前挂着：{self._tail(gid)}"
         else:
             line = "现在没人冠名，空着呢。"
-        yield self._r(event, shop_text(self._p(), line, self._gm_price(gid), self._c))
+        r = await self._fold(event, shop_text(self._p(), line, self._gm_price(gid), self._c).split("\n\n"))
+        if r is not None:
+            yield r
 
     # ========= 冠名小尾巴 =========
 
@@ -960,7 +1049,7 @@ class XinAuctionPlugin(Star):
         if not args.isdigit():
             return f"押宝写成 {p}{cmd} 金额，{cmd} 后面带空格，金额只写纯数字，比如 {p}{cmd} 500。"
         bet = int(args)
-        lo, hi = self._int("yb_min_bet", 10), self._int("yb_max_bet", 5000)
+        lo, hi = self._int("yb_min_bet", 200), self._int("yb_max_bet", 5000)
         if not lo <= bet <= hi:
             return f"单注 {lo} 到 {hi} 金币。"
         uid, name = str(event.get_sender_id()), self._name(event)
@@ -969,16 +1058,24 @@ class XinAuctionPlugin(Star):
         limit = self._int("yb_daily_limit", 30)
         if limit > 0 and count >= limit:
             return f"今天已经押了 {limit} 次，明天再来。"
+        cd = self._int("yb_cooldown_minutes", 5) * 60
+        wait = cd - (time.time() - float(w["yb_ts"] or 0))
+        if cd > 0 and wait > 0:
+            m, sec = int(wait // 60), int(wait % 60)
+            return f"手别那么快，{m} 分 {sec} 秒后再来押。" if m else f"手别那么快，{sec} 秒后再来押。"
         if not self.store.try_spend(uid, bet):
             return f"你只有 {self.store.coins(uid)} 金币，押不起 {bet}。"
         self.store.set_field(uid, "yb_date", today())
         self.store.set_field(uid, "yb_count", count + 1)
+        self.store.set_field(uid, "yb_ts", time.time())
         return uid, name, bet
 
     @filter.command("bi")
     async def cmd_bi(self, event: AstrMessageEvent):
         """押宝：跟辛辛比点"""
         event.stop_event()
+        if self._is_bot(event):
+            return  # 小天干们不赌博
         if not event.get_group_id():
             yield self._r(event, PRIVATE_TIP.format(p=self._p()))
             return
@@ -1000,6 +1097,8 @@ class XinAuctionPlugin(Star):
     async def cmd_slot(self, event: AstrMessageEvent):
         """押宝：十天干老虎机"""
         event.stop_event()
+        if self._is_bot(event):
+            return  # 小天干们不赌博
         if not event.get_group_id():
             yield self._r(event, PRIVATE_TIP.format(p=self._p()))
             return

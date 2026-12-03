@@ -23,7 +23,7 @@ def shop_text(p: str, gm_line: str, gm_price: int, c) -> str:
 跟我比点，各掷一颗骰子，你的点大就赢一倍，平局算我赢。
 {p}slot 金额
 老虎机，三格从十天干里滚。两格一样拿回两倍，三格一样拿回十倍，三个辛拿回一百倍再加整个奖池。
-单注 {c("yb_min_bet", 10)} 到 {c("yb_max_bet", 5000)} 金币，每人每天最多押 {c("yb_daily_limit", 30)} 次。当天押过宝的人不能领救济金。"""
+单注 {c("yb_min_bet", 200)} 到 {c("yb_max_bet", 5000)} 金币，每人每 {c("yb_cooldown_minutes", 5)} 分钟只能押一次，每天最多 {c("yb_daily_limit", 30)} 次。当天押过宝的人不能领救济金。"""
 
 
 def help_text(p: str, c) -> str:
@@ -46,6 +46,7 @@ def help_text(p: str, c) -> str:
 {p}qian - 看金币
 {p}cang - 看藏宝阁
 {p}rich - 富豪榜
+{p}remit @某人 500 - 给艾特的人转 500 金币
 {p}jiuji - 金币低于 {c("jiuji_threshold", 100)} 时领救济金，每天一次
 {p}qiu 求饶的话 - 求我施舍点金币，给不给看我心情
 

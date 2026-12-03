@@ -130,7 +130,8 @@ class Store:
                 except sqlite3.OperationalError:
                     pass
             # 0.4.0 新增：押宝的每日次数
-            for col, decl in (("yb_date", "TEXT NOT NULL DEFAULT ''"), ("yb_count", "INTEGER NOT NULL DEFAULT 0")):
+            for col, decl in (("yb_date", "TEXT NOT NULL DEFAULT ''"), ("yb_count", "INTEGER NOT NULL DEFAULT 0"),
+                              ("yb_ts", "REAL NOT NULL DEFAULT 0")):
                 try:
                     self._db.execute(f"ALTER TABLE wallet ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError:
@@ -182,7 +183,7 @@ class Store:
         return cur.rowcount == 1
 
     def set_field(self, uid: str, field: str, value):
-        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count"}
+        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count", "yb_ts"}
         self.wallet(uid)
         self._q(f"UPDATE wallet SET {field}=? WHERE uid=?", (value, str(uid)))
 

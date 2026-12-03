@@ -12,6 +12,12 @@
     "hint": "辛辛的回复里提到指令时写成什么样，比如 _auc001 价格。跟辛辛的唤醒词保持一致就行",
     "default": "_"
   },
+  "bot_uids": {
+    "description": "其他 bot 的 QQ 号",
+    "type": "list",
+    "hint": "小天干们的 QQ 号。它们什么都能参与，拍卖、冠名、红包、转账都行，只有押宝不让碰",
+    "default": []
+  },
   "start_coins": {
     "description": "初始金币",
     "type": "int",
@@ -315,12 +321,18 @@
   "yb_min_bet": {
     "description": "押宝单注下限",
     "type": "int",
-    "default": 10
+    "default": 200
   },
   "yb_max_bet": {
     "description": "押宝单注上限",
     "type": "int",
     "default": 5000
+  },
+  "yb_cooldown_minutes": {
+    "description": "押宝冷却（分钟）",
+    "type": "int",
+    "hint": "每人押一次之后要等多久才能再押，防刷屏；0 不限",
+    "default": 5
   },
   "yb_daily_limit": {
     "description": "押宝每人每天几次",
@@ -337,5 +349,27 @@
     "description": "老虎机输的钱进奖池的比例（%）",
     "type": "int",
     "default": 10
+  },
+  "fold_node_name": {
+    "description": "合并转发节点显示名",
+    "type": "string",
+    "hint": "指令大全、商店、富豪榜、长藏宝阁折叠成合并转发时，节点上显示的名字",
+    "default": "辛"
+  },
+  "fold_cang_lines": {
+    "description": "藏宝阁超过几行就折叠",
+    "type": "int",
+    "default": 6
+  },
+  "remit_min": {
+    "description": "转账最少多少金币",
+    "type": "int",
+    "default": 1
+  },
+  "remit_fee_pct": {
+    "description": "转账手续费（%）",
+    "type": "int",
+    "hint": "从转账人那边额外扣，0 就是不收",
+    "default": 0
   }
 }
