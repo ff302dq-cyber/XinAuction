@@ -15,7 +15,7 @@
   "bot_uids": {
     "description": "其他 bot 的 QQ 号",
     "type": "list",
-    "hint": "小天干们的 QQ 号。它们什么都能参与，拍卖、冠名、红包、转账都行，只有押宝不让碰",
+    "hint": "小天干们的 QQ 号。ta们什么都能参与，拍卖、冠名、红包、转账都行，只有押宝不让碰",
     "default": []
   },
   "start_coins": {
