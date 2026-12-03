@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.12",
+    "0.5.15",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -46,6 +46,8 @@ class XinAuctionPlugin(Star):
         self._hb_tasks: dict[int, asyncio.Task] = {}
         self._offers: dict[str, dict] = {}  # 巡视时辛辛的开价，等群友回 _mai
         self._resumed = False
+        self._bot = None  # 最近一次见到的协议端，落槌这类主动消息折叠时要用
+        self._self_id = "0"
 
     # ========= 小工具 =========
 
@@ -67,6 +69,12 @@ class XinAuctionPlugin(Star):
         if self.config.get("use_builtin_items", True):
             pool += [x for x in ALL_ITEMS if x not in pool]
         return pool or ["一件说不清来历的东西"]
+
+    @staticmethod
+    def _hit(text: str, words) -> bool:
+        """关键词命中：先去掉空格和标点再比，防“胸 罩”“胸.罩”这种隔开写的"""
+        flat = re.sub(r"[\s\W_]+", "", str(text or "")).lower()
+        return any(k and re.sub(r"[\s\W_]+", "", str(k)).lower() in flat for k in words)
 
     def _is_bot(self, event) -> bool:
         """配置里登记过的其他 bot：别的都能玩，只有押宝不让碰"""
@@ -99,6 +107,11 @@ class XinAuctionPlugin(Star):
 
     def _r(self, event, text: str):
         """辛辛的所有回复都引用触发的那条消息，免得不知道在回谁"""
+        self._bot = getattr(event, "bot", None) or getattr(self, "_bot", None)
+        try:
+            self._self_id = str(event.get_self_id() or self._self_id)
+        except Exception:
+            pass
         mid = self._msg_id(event)
         if mid:
             return event.chain_result([Reply(id=mid), Plain(text=text)])
@@ -115,11 +128,18 @@ class XinAuctionPlugin(Star):
         uid = str(event.get_sender_id() or "")
         said = clip(str(event.message_str or "").strip(), 30)
         msg = f"【拍卖行提示】你在群里发的“{said}”\n{text}" if said else f"【拍卖行提示】{text}"
-        try:
-            await event.bot.call_action("send_private_msg", user_id=int(uid), group_id=int(gid), message=msg)
-            return None
-        except Exception as e:
-            logger.warning(f"[拍卖行] 小窗发给 {uid} 失败: {e}")
+        # 先按好友私聊发（和 bill 发私信一样，不带群号）；发不出去再带上群号走临时会话。
+        # 带群号的话有的协议端会硬走临时会话，好友反而收不到，所以不能一上来就带
+        ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=msg, **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return None
+            except Exception as e:
+                way = "临时会话" if extra else "好友私聊"
+                logger.warning(f"[拍卖行] 小窗用{way}发给 {uid} 失败: {e}")
         if self.config.get("fail_private_fallback", False):
             return self._r(event, text)
         return None
@@ -142,7 +162,13 @@ class XinAuctionPlugin(Star):
     def _round(n: int, step: int = 10) -> int:
         return max(step, int(round(n / step)) * step)
 
-    async def _say(self, umo: str, text: str, reply_to: str = "", gid: str = ""):
+    async def _say(self, umo: str, text: str, reply_to: str = "", gid: str = "", head: str = ""):
+        limit = self._int("fold_min_chars", 40)
+        if gid and head and limit > 0 and len(text) > limit and getattr(self, "_bot", None) is not None:
+            tail = self._tail(gid)
+            body = text + ("\n" + tail if tail else "")
+            if await self._forward(self._bot, self._self_id, gid, "", head, [body]):
+                return
         tail = self._tail(gid) if gid else ""
         if tail:
             text += "\n" + tail
@@ -152,36 +178,106 @@ class XinAuctionPlugin(Star):
         except Exception as e:
             logger.warning(f"[拍卖行] 发消息失败: {e}")
 
-    async def _fold(self, event, texts: list[str]):
-        """长内容用合并转发折叠起来，一段一个节点；发不出去就退回普通消息"""
-        texts = [t for t in texts if str(t).strip()]
-        result = None
+    LABELS = {
+        "auc": "送拍结果", "aucr": "官方开拍", "tb": "淘宝结果", "jd": "鉴定结果", "sell": "回收结果",
+        "qian": "金币余额", "cang": "藏宝阁", "rich": "富豪榜", "remit": "转账结果", "give": "发钱结果",
+        "jiuji": "救济结果", "qiu": "求求老辛", "xinhelp": "指令帮助", "shop": "商店", "gm": "冠名结果",
+        "hb": "红包", "bi": "押宝结果", "slot": "押宝结果", "xs": "巡视结果", "mai": "成交结果", "rob": "抢劫结果",
+    }
+
+    def _label(self, event) -> str:
+        """按触发的指令猜这条回复是什么类型，用在折叠消息第一行"""
+        raw = str(event.message_str or "").strip()
+        if BID_RE.match(raw):
+            return "出价结果"
+        t = raw.lstrip("/_").strip()
+        if t.startswith("求求老辛"):
+            return "求求老辛"
+        m = re.match(r"[A-Za-z]+", t)
+        cmd = m.group(0).lower() if m else ""
+        if cmd == "auc" and ARG_BID_RE.match(t[3:].strip()):
+            return "出价结果"
+        return self.LABELS.get(cmd, "拍卖行")
+
+    @staticmethod
+    def _card(event) -> str:
+        """优先用群名片，没有再用昵称"""
         try:
-            import astrbot.api.message_components as Comp
+            raw = getattr(event.message_obj, "raw_message", None)
+            sender = raw.get("sender", {}) if isinstance(raw, dict) else getattr(raw, "sender", {}) or {}
+            card = (sender.get("card") if isinstance(sender, dict) else getattr(sender, "card", "")) or ""
+            if str(card).strip():
+                return str(card).strip()
+        except Exception:
+            pass
+        try:
+            return str(event.get_sender_name() or "").strip() or str(event.get_sender_id())
+        except Exception:
+            return str(event.get_sender_id())
 
-            bot_id = str(event.get_self_id() or "0")
-            name = str(self.config.get("fold_node_name", "辛") or "辛")
-            nodes = [Comp.Node(uin=bot_id, name=name, content=[Comp.Plain(text=t)]) for t in texts]
-            payload = await Comp.Nodes(nodes=nodes).to_dict()
-            gid = str(event.get_group_id() or "")
-            if gid:
-                payload["group_id"] = gid
-                action = "send_group_forward_msg"
-            else:
-                payload["user_id"] = str(event.get_sender_id())
-                action = "send_private_forward_msg"
-            api = getattr(event.bot, "api", event.bot)
-            result = await api.call_action(action, **payload)
-            if isinstance(result, dict) and result.get("retcode") not in (None, 0, "0"):
-                raise RuntimeError(str(result))
+    def _head(self, label: str, who: str) -> str:
+        return f"{label}-【{who}】" if who else label
+
+    async def _forward(self, bot, self_id: str, gid: str, uid: str, head: str, texts: list[str]) -> bool:
+        """发一条合并转发。第一行是 类型-【群名片】，折叠时一眼能看到；发成功返回 True"""
+        if bot is None:
+            return False
+        import astrbot.api.message_components as Comp
+
+        texts = [t for t in texts if str(t).strip()]
+        if not texts:
+            return False
+        texts[0] = f"{head}\n{texts[0]}"
+        name = str(self.config.get("fold_node_name", "辛") or "辛")
+        nodes = [Comp.Node(uin=str(self_id or "0"), name=name, content=[Comp.Plain(text=t)]) for t in texts]
+        payload = await Comp.Nodes(nodes=nodes).to_dict()
+        if gid:
+            payload["group_id"] = gid
+            action = "send_group_forward_msg"
+        else:
+            payload["user_id"] = uid
+            action = "send_private_forward_msg"
+        # 有的协议端支持自定义卡片外观，标题和第一行都换成 类型-【群名片】；不支持的话去掉再发一次
+        fancy = {"source": head, "news": [{"text": head}], "prompt": head}
+        api = getattr(bot, "api", bot)
+        for extra in (fancy, {}):
+            try:
+                result = await api.call_action(action, **payload, **extra)
+                if isinstance(result, dict) and result.get("retcode") not in (None, 0, "0"):
+                    raise RuntimeError(str(result))
+                return True
+            except Exception as e:
+                logger.warning(f"[拍卖行] 合并转发失败{'（带卡片样式）' if extra else ''}: {e}")
+        return False
+
+    async def _fold(self, event, texts: list[str], label: str = "", who: str = ""):
+        """长内容用合并转发折叠起来，一段一个节点；发不出去就退回普通消息"""
+        self._bot = event.bot
+        gid = str(event.get_group_id() or "")
+        head = self._head(label or self._label(event), who or self._card(event))
+        tail = self._tail(gid) if gid else ""
+        parts = [t for t in texts if str(t).strip()]
+        if tail and parts:
+            parts[-1] = parts[-1] + "\n" + tail
+        ok = await self._forward(event.bot, str(event.get_self_id() or "0"), gid,
+                                 str(event.get_sender_id()), head, list(parts))
+        if ok:
             return None
-        except Exception as e:
-            logger.warning(f"[拍卖行] 合并转发失败，改发普通消息: {e}")
-            return self._r(event, "\n\n".join(texts))
+        return self._r(event, "\n\n".join(t for t in texts if str(t).strip()))
 
-    async def _say_a(self, a, text: str, reply_to: str = ""):
-        """拍卖、红包这类有群号的公告：顺带挂上本群的冠名小尾巴"""
-        await self._say(a["umo"], text, reply_to, gid=str(a["group_id"]))
+    async def _s(self, event, text: str, label: str = "", who: str = ""):
+        """成功类的回复：群里超过设定字数就折叠成合并转发，短的照旧引用回复。
+        用法：yield await self._s(event, 文字)"""
+        self._bot = event.bot
+        gid = str(event.get_group_id() or "")
+        limit = self._int("fold_min_chars", 40)
+        if not gid or limit <= 0 or len(text) <= limit:
+            return self._r(event, text)
+        return await self._fold(event, [text], label, who)
+
+    async def _say_a(self, a, text: str, reply_to: str = "", head: str = ""):
+        """拍卖、红包这类有群号的公告：顺带挂上本群的冠名小尾巴，太长就折叠"""
+        await self._say(a["umo"], text, reply_to, gid=str(a["group_id"]), head=head)
 
     async def _react(self, event, emoji_id: str):
         try:
@@ -237,10 +333,10 @@ class XinAuctionPlugin(Star):
                     self.store.update_auction(aid, warned=1)
                     if a["top_uid"]:
                         await self._say_a(a, f"{self._no(aid)} 号“{a['name']}”还剩 1 分钟，当前 {a['price']} 金币（{a['top_name']}）。",
-                                        a["top_msg_id"] or a["open_msg_id"])
+                                        a["top_msg_id"] or a["open_msg_id"], head=self._head("拍卖提醒", a["top_name"]))
                     else:
                         await self._say_a(a, f"{self._no(aid)} 号“{a['name']}”还剩 1 分钟，还没人出价。起拍 {a['start_price']} 金币。",
-                                        a["open_msg_id"])
+                                        a["open_msg_id"], head=self._head("拍卖提醒", a["seller_name"] or "辛辛拍卖行"))
                 await asyncio.sleep(max(0.5, left))
         except asyncio.CancelledError:
             pass
@@ -265,7 +361,8 @@ class XinAuctionPlugin(Star):
                                     a["kind"] == "official"),
                 )
             line = clip(line, 80) if line else random.choice(T.T_UNSOLD)
-            await self._say_a(a, f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"])
+            await self._say_a(a, f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"],
+                              head=self._head("流拍", a["seller_name"] or "辛辛拍卖行"))
             return
 
         self._open_events.pop(aid, None)
@@ -290,7 +387,8 @@ class XinAuctionPlugin(Star):
                                 int(a["bids"]), a["seller_name"] or "辛辛拍卖行"),
             )
         lines.append(clip(remark, 160) if remark else T.t_remark(price, int(a["start_price"])))
-        await self._say_a(a, "\n".join(lines), a["top_msg_id"] or a["open_msg_id"])
+        await self._say_a(a, "\n".join(lines), a["top_msg_id"] or a["open_msg_id"],
+                          head=self._head("拍卖结果", winner_name))
 
     # ========= 出价 =========
 
@@ -361,7 +459,7 @@ class XinAuctionPlugin(Star):
         ext = self._int("extend_seconds", 30)
         if float(a["end_ts"]) - time.time() < ext:
             self.store.update_auction(aid, end_ts=time.time() + ext)
-            yield self._r(event, f"【{no} 号有人加价，延时 {ext} 秒】")
+            yield await self._s(event, f"【{no} 号有人加价，延时 {ext} 秒】")
 
     # ========= 开拍 =========
 
@@ -476,10 +574,13 @@ class XinAuctionPlugin(Star):
         if len(content) > self._int("item_max_len", 40) and not is_quote:
             yield await self._f(event, f"拍品描述太长了，{self._int('item_max_len', 40)} 个字以内。")
             return
-        if any(k in content for k in T.DANGER_KEYWORDS):
+        if self._hit(content, T.DANGER_KEYWORDS):
             yield await self._f(event, T.T_REJECT_DANGER)
             return
-        if any(k and k in content for k in self._list("banned_keywords")):
+        if self._hit(content, T.INTIMATE_KEYWORDS):
+            yield await self._f(event, T.T_REJECT_INTIMATE)
+            return
+        if self._hit(content, self._list("banned_keywords")):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
 
@@ -558,7 +659,7 @@ class XinAuctionPlugin(Star):
         self._schedule(aid)
         no = self._no(aid)
         head = "辛辛拍卖行官方拍品" if kind == "official" else f"收到【{seller_name}】的拍品"
-        yield self._r(event,
+        yield await self._s(event,
             f"{head}，编号 {no}：“{name}”\n{comment}\n"
             f"【起拍价 {start} 金币，{minutes} 分钟后落槌，出价发 {self._p()}auc{no} 价格】"
         )
@@ -595,7 +696,7 @@ class XinAuctionPlugin(Star):
         truth = clip(data.get("truth"), 50) or f"一件{grade}"
         iid = self.store.add_item(uid, item_name, look=look, truth=truth, grade=grade,
                                   value=value, appraised=False, source="tb")
-        yield self._r(event, 
+        yield await self._s(event, 
             f"【{name}】花 {cost} 金币淘到一件宝物 {iid}号：{item_name}\n{look}\n"
             f"是宝是草，发 {self._p()}jd {iid} 让我替你掌眼。"
         )
@@ -628,7 +729,7 @@ class XinAuctionPlugin(Star):
         )
         self.store.update_item(item["id"], appraised=1)
         ratio = self._int("sell_ratio", 60)
-        yield self._r(event, 
+        yield await self._s(event, 
             f"{clip(text, 200) if text else T.T_APPRAISE.get(item['grade'], '')}\n"
             f"【{item['id']}号 {item['name']} → {item['truth']}｜{item['grade']}｜估价 {item['value']} 金币】\n"
             f"可以 {self._p()}sell {item['id']} 按估价的 {ratio}% 卖给我，或者 {self._p()}auc {item['id']}号 拿去拍卖。"
@@ -653,7 +754,7 @@ class XinAuctionPlugin(Star):
         pay = math.floor(int(item["value"]) * self._int("sell_ratio", 60) / 100)
         self.store.update_item(item["id"], owner="辛辛拍卖行", status="sold")
         left = self.store.add_coins(uid, pay)
-        yield self._r(event, f"{item['id']}号“{item['name']}”我收了，{pay} 金币拿去。你现在有 {left} 金币。")
+        yield await self._s(event, f"{item['id']}号“{item['name']}”我收了，{pay} 金币拿去。你现在有 {left} 金币。")
 
     # ========= 查看 =========
 
@@ -663,7 +764,7 @@ class XinAuctionPlugin(Star):
         event.stop_event()
         uid = str(event.get_sender_id())
         w = self.store.wallet(uid, self._name(event))
-        yield self._r(event, f"【{w['name']}】现有 {w['coins']} 金币。")
+        yield await self._s(event, f"【{w['name']}】现有 {w['coins']} 金币。")
 
     @filter.command("cang")
     async def cmd_cang(self, event: AstrMessageEvent):
@@ -683,12 +784,9 @@ class XinAuctionPlugin(Star):
             else:
                 tag = f"（{it['value']} 金币）"
             lines.append(f"{it['id']}号 {it['name']}{tag}")
-        if len(lines) > self._int("fold_cang_lines", 6):
-            res = await self._fold(event, ["\n".join(lines)])
-            if res is not None:
-                yield res
-        else:
-            yield self._r(event, "\n".join(lines))
+        res = await self._s(event, "\n".join(lines), "藏宝阁")
+        if res is not None:
+            yield res
 
     @filter.command("rich")
     async def cmd_rich(self, event: AstrMessageEvent):
@@ -699,13 +797,13 @@ class XinAuctionPlugin(Star):
             return
         rows = self.store.rich_list(10)
         if not rows:
-            yield self._r(event, "还没有人来过我的拍卖行。")
+            yield await self._s(event, "还没有人来过我的拍卖行。")
             return
         lines = ["辛辛拍卖行-富豪榜"]
         for i, r in enumerate(rows, 1):
             total = int(r["coins"]) + int(r["treasure"])
             lines.append(f"{i}. {r['name']}　{total}（金币 {r['coins']}＋藏品 {r['treasure']}）")
-        res = await self._fold(event, ["\n".join(lines)])
+        res = await self._fold(event, ["\n".join(lines)], "富豪榜")
         if res is not None:
             yield res
 
@@ -721,7 +819,7 @@ class XinAuctionPlugin(Star):
         if not self.store.try_spend(uid, amount):
             yield await self._f(event, f"你只有 {self.store.coins(uid)} 金币，孝敬不起这么多。")
             return
-        yield self._r(event, f"我开拍卖行的差你这点儿？不过也行，我笑纳了。\n【{name} 给辛辛上供 {amount} 金币，现在有 {self.store.coins(uid)}】")
+        yield await self._s(event, f"我开拍卖行的差你这点儿？不过也行，我笑纳了。\n【{name} 给辛辛上供 {amount} 金币，现在有 {self.store.coins(uid)}】")
 
     async def _find_member(self, event, gid: str, who: str) -> list[tuple[str, str]]:
         """按群名片或昵称找人：先找完全一样的，找不到再找包含这几个字的"""
@@ -795,7 +893,7 @@ class XinAuctionPlugin(Star):
             show = w["name"] if w["name"] and w["name"] != to_uid else (to_name or to_uid)
             got = self.store.add_coins(to_uid, amount)
             lines.append(f"【辛辛给 {show} 发了 {amount} 金币，{show} 现在有 {got}】")
-        yield self._r(event, "这笔算我请的，拿去。\n" + "\n".join(lines))
+        yield await self._s(event, "这笔算我请的，拿去。\n" + "\n".join(lines))
 
     @filter.command("remit")
     async def cmd_remit(self, event: AstrMessageEvent):
@@ -876,7 +974,7 @@ class XinAuctionPlugin(Star):
         to_show = w["name"] if w["name"] and w["name"] != to_uid else (to_name or to_uid)
         got = self.store.add_coins(to_uid, amount)
         fee_txt = f"，手续费 {fee}" if fee else ""
-        yield self._r(event, f"【{name} 给 {to_show} 转了 {amount} 金币{fee_txt}，{name} 还剩 {self.store.coins(uid)}，{to_show} 现在有 {got}】")
+        yield await self._s(event, f"【{name} 给 {to_show} 转了 {amount} 金币{fee_txt}，{name} 还剩 {self.store.coins(uid)}，{to_show} 现在有 {got}】")
 
     @filter.command("jiuji")
     async def cmd_jiuji(self, event: AstrMessageEvent):
@@ -899,7 +997,7 @@ class XinAuctionPlugin(Star):
         self.store.set_field(uid, "jiuji_date", today())
         self.store.set_field(uid, "jiuji_count", count + 1)
         left = self.store.add_coins(uid, self._int("jiuji_amount", 500))
-        yield self._r(event, f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。")
+        yield await self._s(event, f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。")
 
     @filter.command("qiu")
     async def cmd_qiu(self, event: AstrMessageEvent):
@@ -936,9 +1034,9 @@ class XinAuctionPlugin(Star):
             return
         if give:
             left = self.store.add_coins(uid, give)
-            yield self._r(event, f"{clip(text, 120)}\n【辛辛扔给你 {give} 金币，现在有 {left}】")
+            yield await self._s(event, f"{clip(text, 120)}\n【辛辛扔给你 {give} 金币，现在有 {left}】")
         else:
-            yield self._r(event, clip(text, 120))
+            yield await self._s(event, clip(text, 120))
 
     # ========= 商店 / 帮助 =========
 
@@ -949,7 +1047,7 @@ class XinAuctionPlugin(Star):
     async def cmd_xinhelp(self, event: AstrMessageEvent):
         """列出拍卖行的全部指令"""
         event.stop_event()
-        r = await self._fold(event, help_text(self._p(), self._c).split("\n\n"))
+        r = await self._fold(event, help_text(self._p(), self._c).split("\n\n"), "指令帮助")
         if r is not None:
             yield r
 
@@ -966,7 +1064,7 @@ class XinAuctionPlugin(Star):
             line = f"当前挂着：{self._tail(gid)}"
         else:
             line = "现在没人冠名，空着呢。"
-        r = await self._fold(event, shop_text(self._p(), line, self._gm_price(gid), self._c).split("\n\n"))
+        r = await self._fold(event, shop_text(self._p(), line, self._gm_price(gid), self._c).split("\n\n"), "商店")
         if r is not None:
             yield r
 
@@ -1036,7 +1134,7 @@ class XinAuctionPlugin(Star):
         if any(k in content for k in ("#", "\u300c", "\u300d", "\u00b7")):
             yield await self._f(event, "小尾巴里别带井号和那些花里胡哨的符号，换个写法。")
             return
-        if any(k in content for k in T.DANGER_KEYWORDS) or any(k and k in content for k in self._list("banned_keywords")):
+        if self._hit(content, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
             yield await self._f(event, "这种话我不挂，换一句。")
             return
         uid, name = str(event.get_sender_id()), self._name(event)
@@ -1066,7 +1164,7 @@ class XinAuctionPlugin(Star):
         if old is not None and old["owner_uid"] != uid:
             lines.append(f"【{old['owner_name']}】的小尾巴被顶掉了。")
         lines.append(f"【{name} 花 {price} 金币冠名 {hours} 小时，下一个想顶掉的要出 {self._gm_price(gid)} 金币】")
-        yield self._r(event, "\n".join(lines))
+        yield await self._s(event, "\n".join(lines))
 
     # ========= 口令红包 =========
 
@@ -1112,7 +1210,7 @@ class XinAuctionPlugin(Star):
         if len(pw) > self._int("hb_pw_max_len", 20):
             yield await self._f(event, f"口令太长了，{self._int('hb_pw_max_len', 20)} 个字以内。")
             return
-        if any(k in pw for k in T.DANGER_KEYWORDS) or any(k and k in pw for k in self._list("banned_keywords")):
+        if self._hit(pw, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
             yield await self._f(event, "这口令不行，换一句。")
             return
         if any(self._norm(h["password"]) == self._norm(pw) for h in self.store.active_hongbao(gid)):
@@ -1143,7 +1241,7 @@ class XinAuctionPlugin(Star):
             open_msg_id=self._msg_id(event), expire_ts=time.time() + minutes * 60,
         )
         self._schedule_hb(hb_id)
-        yield self._r(event, (
+        yield await self._s(event, (
             f"【{name}】发了一个口令红包：{pot} 金币，{n} 份（我抽了 {fee} 手续费）\n"
             f"口令：{pw}\n"
             f"【一字不差发出口令就能抢，{minutes} 分钟内有效】"
@@ -1171,7 +1269,7 @@ class XinAuctionPlugin(Star):
             event.should_call_llm(False)
         except Exception:
             pass
-        yield self._r(event, f"【{name}】抢到 {amount} 金币")
+        yield await self._s(event, f"【{name}】抢到 {amount} 金币")
         if left == 0:
             await self._finish_hb(int(hit["id"]), "done")
 
@@ -1212,7 +1310,7 @@ class XinAuctionPlugin(Star):
             lines.append(f"手气最佳【{best['name']}】，{random.choice(T.T_HB_BEST)}")
             lines.append(f"手气最惨【{worst['name']}】，{random.choice(T.T_HB_WORST)}")
         self._hb_tasks.pop(hb_id, None)
-        await self._say_a(h, "\n".join(lines), h["open_msg_id"])
+        await self._say_a(h, "\n".join(lines), h["open_msg_id"], head=self._head("红包结果", h["sender_name"]))
 
     # ========= 押宝 =========
 
@@ -1272,10 +1370,10 @@ class XinAuctionPlugin(Star):
         head = f"你掷出 {me} 点，我掷出 {xin} 点。"
         if me > xin:
             left = self.store.add_coins(uid, bet * 2)
-            yield self._r(event, f"{head}\n{random.choice(T.T_BI_WIN)}\n【赢 {bet} 金币，现在有 {left}】")
+            yield await self._s(event, f"{head}\n{random.choice(T.T_BI_WIN)}\n【赢 {bet} 金币，现在有 {left}】")
         else:
             quip = random.choice(T.T_BI_TIE if me == xin else T.T_BI_LOSE)
-            yield self._r(event, f"{head}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}】")
+            yield await self._s(event, f"{head}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}】")
 
     @filter.command("slot")
     async def cmd_slot(self, event: AstrMessageEvent):
@@ -1296,7 +1394,7 @@ class XinAuctionPlugin(Star):
             win = bet * 100 + pool
             self.store.kv_set("slot_pool", 0)
             left = self.store.add_coins(uid, win)
-            yield self._r(event, f"{shown}\n{T.T_SLOT_JACKPOT}\n【{name} 拿走 {win} 金币，含奖池 {pool}，现在有 {left}】")
+            yield await self._s(event, f"{shown}\n{T.T_SLOT_JACKPOT}\n【{name} 拿走 {win} 金币，含奖池 {pool}，现在有 {left}】")
             return
         if kinds == 1:
             mult, quip = 10, random.choice(T.T_SLOT_THREE)
@@ -1306,11 +1404,11 @@ class XinAuctionPlugin(Star):
             mult, quip = 0, random.choice(T.T_SLOT_NONE)
         if mult:
             left = self.store.add_coins(uid, bet * mult)
-            yield self._r(event, f"{shown}\n{quip}\n【拿回 {bet * mult} 金币，现在有 {left}】")
+            yield await self._s(event, f"{shown}\n{quip}\n【拿回 {bet * mult} 金币，现在有 {left}】")
         else:
             pool += math.floor(bet * self._int("slot_pool_pct", 10) / 100)
             self.store.kv_set("slot_pool", pool)
-            yield self._r(event, f"{shown}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}，奖池涨到 {pool}】")
+            yield await self._s(event, f"{shown}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}，奖池涨到 {pool}】")
 
     # ========= 巡视藏宝阁 =========
 
@@ -1358,7 +1456,7 @@ class XinAuctionPlugin(Star):
         line = clip(text, 100) if text else random.choice(T.T_XS_LINE[tier])
         minutes = max(1, self._int("xs_offer_minutes", 10))
         self._offers[uid] = {"item_id": int(item["id"]), "price": price, "expire": time.time() + minutes * 60}
-        yield self._r(event, (
+        yield await self._s(event, (
             f"{line}\n"
             f"【看上了 {item['id']}号“{item['name']}”，出价 {price} 金币（估价 {value}），{minutes} 分钟内回 {p}mai 成交】"
         ))
@@ -1384,7 +1482,7 @@ class XinAuctionPlugin(Star):
         self._offers.pop(uid, None)
         self.store.update_item(item["id"], owner="辛辛拍卖行", status="sold")
         left = self.store.add_coins(uid, offer["price"])
-        yield self._r(event, f"【成交，{item['id']}号“{item['name']}”归辛辛了，到账 {offer['price']} 金币，现在有 {left}】")
+        yield await self._s(event, f"【成交，{item['id']}号“{item['name']}”归辛辛了，到账 {offer['price']} 金币，现在有 {left}】")
 
     # ========= 抢劫辛辛 =========
 
@@ -1413,11 +1511,11 @@ class XinAuctionPlugin(Star):
         head = f"你使出 {me} 分力气，我使出 {xin} 分力气。"
         if me > xin:
             left = self.store.add_coins(uid, amount)
-            yield self._r(event, f"{head}\n{random.choice(T.T_ROB_WIN)}\n【抢到 {amount} 金币，现在有 {left}】")
+            yield await self._s(event, f"{head}\n{random.choice(T.T_ROB_WIN)}\n【抢到 {amount} 金币，现在有 {left}】")
         elif me < xin:
             # 输了最多赔到只剩保底，不会一把清零
             lost = max(0, min(amount, coins - self._int("rob_keep_floor", 1000)))
             left = self.store.add_coins(uid, -lost)
-            yield self._r(event, f"{head}\n{random.choice(T.T_ROB_LOSE)}\n【赔了 {lost} 金币，现在有 {left}】")
+            yield await self._s(event, f"{head}\n{random.choice(T.T_ROB_LOSE)}\n【赔了 {lost} 金币，现在有 {left}】")
         else:
-            yield self._r(event, f"{head}\n{random.choice(T.T_ROB_TIE)}\n【这次谁也没拿到钱，{self._int('rob_cooldown_hours', 48)} 小时后才能再来】")
+            yield await self._s(event, f"{head}\n{random.choice(T.T_ROB_TIE)}\n【这次谁也没拿到钱，{self._int('rob_cooldown_hours', 48)} 小时后才能再来】")
