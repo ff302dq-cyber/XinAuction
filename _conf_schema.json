@@ -6,6 +6,12 @@
     "_special": "select_provider",
     "default": ""
   },
+  "cmd_prefix": {
+    "description": "提示语里的指令前缀",
+    "type": "string",
+    "hint": "辛辛的回复里提到指令时写成什么样，比如 _auc001 价格。跟辛辛的唤醒词保持一致就行",
+    "default": "_"
+  },
   "start_coins": {
     "description": "初始金币",
     "type": "int",

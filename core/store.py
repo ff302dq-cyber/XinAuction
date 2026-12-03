@@ -88,6 +88,12 @@ class Store:
         self._db.row_factory = sqlite3.Row
         with self._lock:
             self._db.executescript(SCHEMA)
+            # 0.3.2 新增：开拍那条消息、当前最高价那条消息的 id，发公告时引用它们
+            for col in ("open_msg_id", "top_msg_id"):
+                try:
+                    self._db.execute(f"ALTER TABLE auctions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
             self._db.commit()
 
     def close(self):
@@ -182,6 +188,8 @@ class Store:
     def update_item(self, item_id: int, **fields):
         allowed = {"owner", "name", "value", "appraised", "status", "truth", "look", "grade"}
         sets = ", ".join(f"{k}=?" for k in fields if k in allowed)
+        if not sets:
+            return
         args = [fields[k] for k in fields if k in allowed] + [int(item_id)]
         self._q(f"UPDATE items SET {sets} WHERE id=?", args)
 
@@ -190,11 +198,12 @@ class Store:
     def create_auction(self, **a) -> int:
         cur = self._q(
             """INSERT INTO auctions(group_id, umo, kind, name, comment, seller_uid, seller_name,
-                                    origin, item_id, start_price, end_ts, created)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                    origin, item_id, start_price, end_ts, created, open_msg_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (a["group_id"], a["umo"], a["kind"], a["name"], a.get("comment", ""),
              a.get("seller_uid", ""), a.get("seller_name", ""), a.get("origin", ""),
-             a.get("item_id"), int(a["start_price"]), float(a["end_ts"]), time.time()),
+             a.get("item_id"), int(a["start_price"]), float(a["end_ts"]), time.time(),
+             str(a.get("open_msg_id", "") or "")),
         )
         return int(cur.lastrowid)
 
@@ -222,8 +231,10 @@ class Store:
             return int(self._db.execute(sql, args).fetchone()[0])
 
     def update_auction(self, auction_id: int, **fields):
-        allowed = {"price", "top_uid", "top_name", "bids", "end_ts", "warned", "status"}
+        allowed = {"price", "top_uid", "top_name", "bids", "end_ts", "warned", "status", "top_msg_id", "open_msg_id"}
         sets = ", ".join(f"{k}=?" for k in fields if k in allowed)
+        if not sets:
+            return
         args = [fields[k] for k in fields if k in allowed] + [int(auction_id)]
         self._q(f"UPDATE auctions SET {sets} WHERE id=?", args)
 
