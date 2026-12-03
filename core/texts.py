@@ -6,14 +6,32 @@ from __future__ import annotations
 import random
 
 # ========= 宝物等级：等级和估价永远由代码先掷出来，模型只负责编故事 =========
-# (等级, 权重, 最低估价, 最高估价)
+# (等级, 权重, 最低估价, 最高估价)，估价按淘一次 200 金币写，配置里的【宝物等级表】可以覆盖
+# 权重是相对的（总和 200）：赝品 10%、寻常货 78%、好货 9.5%、珍品 2%、绝世奇珍 0.5%
+# 寻常货最低 100：淘一次的一半，抽到寻常货最多亏一半
 GRADES = [
-    ("赝品", 45, 5, 50),
-    ("寻常货", 33, 80, 250),
-    ("好货", 15, 300, 800),
-    ("珍品", 6, 1000, 3000),
+    ("赝品", 25, 5, 50),
+    ("寻常货", 200, 100, 300),
+    ("好货", 20, 300, 800),
+    ("珍品", 4, 1000, 3000),
     ("绝世奇珍", 1, 5000, 12000),
 ]
+
+
+def parse_grades(lines) -> list[tuple[str, int, int, int]]:
+    """配置里每行写 等级,权重,最低估价,最高估价；写错的行跳过，全错就用内置表"""
+    out = []
+    for line in lines or []:
+        parts = [x.strip() for x in str(line).replace("，", ",").split(",")]
+        if len(parts) != 4:
+            continue
+        try:
+            name, w, lo, hi = parts[0], int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            continue
+        if name and w > 0 and 0 < lo <= hi:
+            out.append((name, w, lo, hi))
+    return out or GRADES
 from .items import ITEMS  # noqa: E402
 
 CATEGORIES = list(ITEMS.keys())
@@ -23,11 +41,12 @@ CATEGORIES = list(ITEMS.keys())
 BASE_TB_COST = 200
 
 
-def roll_grade(scale: float = 1.0) -> tuple[str, int]:
-    names = [g[0] for g in GRADES]
-    weights = [g[1] for g in GRADES]
+def roll_grade(scale: float = 1.0, grades=None) -> tuple[str, int]:
+    grades = grades or GRADES
+    names = [g[0] for g in grades]
+    weights = [g[1] for g in grades]
     grade = random.choices(names, weights, k=1)[0]
-    lo, hi = next((g[2], g[3]) for g in GRADES if g[0] == grade)
+    lo, hi = next((g[2], g[3]) for g in grades if g[0] == grade)
     value = random.randint(lo, hi) * max(0.01, scale)
     # 取个整，看着像估价
     step = 5 if value < 100 else 10 if value < 1000 else 50
@@ -91,15 +110,25 @@ def official_item_prompt(origin: str) -> str:
 只输出 JSON：{{"name": "物品名", "comment": "一句介绍"}}"""
 
 
+# 所有拍品的起拍价都是辛辛定的（官方拍品、群友送拍、藏品送拍都一样），
+# 所以锐评时不把起拍价告诉模型，也不许ta评价起拍价，免得自己嫌自己
+PRICE_RULE = "起拍价都是你亲自定的，你对自己的定价很满意，不要评价起拍价高了低了、贵了便宜了，也不要提起拍价。"
+
+
 def remark_prompt(item: str, winner: str, price: int, start: int, bids: int, seller: str) -> str:
-    return f"""拍品“{item}”刚刚落槌：卖家是【{seller}】，起拍价 {start} 金币，一共 {bids} 次出价，最后由【{winner}】以 {price} 金币拍得。
-用你的口吻锐评这笔成交：东西值不值、买家是捡漏还是冤大头。2到3句，不超过80字。只输出锐评本身。"""
+    return f"""拍品“{item}”刚刚落槌：卖家是【{seller}】，一共 {bids} 次出价，最后由【{winner}】以 {price} 金币拍得。
+用你的口吻锐评这笔成交：东西值不值这个成交价、买家是捡漏还是冤大头、抢得热不热闹。{PRICE_RULE}2到3句，不超过80字。只输出锐评本身。"""
 
 
 def unsold_prompt(item: str, seller: str, start: int, official: bool) -> str:
-    who = "这是你拍卖行自己的官方藏品" if official else f"卖家是【{seller}】"
-    return f"""拍品“{item}”刚刚流拍了：{who}，起拍价 {start} 金币，五分钟里一个出价都没有。
-用你的口吻说一句流拍的话，可以损这件东西、损没人出价的群友、或者安慰（嘲讽）卖家，每次换个角度，别老说眼光不必人人都懂这一类话。1到2句，不超过50字。只输出这句话本身。"""
+    if official:
+        head = f"拍品“{item}”刚刚流拍了：这是你拍卖行自己的官方藏品，五分钟里一个出价都没有。"
+        angle = "可以损没人出价的群友、嫌他们没眼光没钱，或者说这件东西你本来就舍不得卖、正好留着自己玩。"
+    else:
+        head = f"拍品“{item}”刚刚流拍了：卖家是【{seller}】，五分钟里一个出价都没有。"
+        angle = "可以损这件东西、损没人出价的群友、或者安慰（嘲讽）卖家。"
+    return f"""{head}
+用你的口吻说一句流拍的话。{PRICE_RULE}{angle}每次换个角度，别老说眼光不必人人都懂这一类话。1到2句，不超过50字。只输出这句话本身。"""
 
 
 def treasure_prompt(category: str, grade: str, value: int, seed: str = "") -> str:

@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.5",
+    "0.5.10",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -554,7 +554,7 @@ class XinAuctionPlugin(Star):
             return
         uid, name = str(event.get_sender_id()), self._name(event)
         w = self.store.wallet(uid, name)
-        limit = self._int("tb_daily_limit", 5)
+        limit = self._int("tb_daily_limit", 10)
         count = int(w["tb_count"]) if w["tb_date"] == today() else 0
         if limit > 0 and count >= limit:
             yield self._r(event, f"今天已经淘了 {limit} 次，明天再来。")
@@ -566,7 +566,7 @@ class XinAuctionPlugin(Star):
         self.store.set_field(uid, "tb_date", today())
         self.store.set_field(uid, "tb_count", count + 1)
 
-        grade, value = T.roll_grade(cost / T.BASE_TB_COST)
+        grade, value = T.roll_grade(cost / T.BASE_TB_COST, T.parse_grades(self.config.get("tb_grades")))
         category = random.choice(T.CATEGORIES)
         seed = random.choice(ITEMS[category])
         data = await self.llm.json(event, "treasure_draw", T.treasure_prompt(category, grade, value, seed)) or {}
