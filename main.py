@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.4",
+    "6.5",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -149,6 +149,23 @@ class XinAuctionPlugin(Star):
         if self.config.get("fail_private_fallback", False):
             return self._r(event, text)
         return None
+
+    async def _pm_uid(self, uid: str, gid: str, text: str) -> bool:
+        """没有触发消息时（比如流拍）私聊某人：先走好友私聊，再带群号走临时会话"""
+        bot = getattr(self, "_bot", None)
+        if bot is None or not str(uid).isdigit():
+            return False
+        ways = [{}] + ([{"group_id": int(gid)}] if str(gid).isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await bot.call_action("send_private_msg", user_id=int(uid), message=text, **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return True
+            except Exception as e:
+                way = "临时会话" if extra else "好友私聊"
+                logger.warning(f"[拍卖行] 小窗用{way}发给 {uid} 失败: {e}")
+        return False
 
     async def _pm(self, event, text: str) -> bool:
         """成功的结果发小窗：先走好友私聊，再带群号走临时会话。发成功返回 True，发不出去由调用方退回群里"""
@@ -407,8 +424,14 @@ class XinAuctionPlugin(Star):
                 line = random.choice(T.T_UNSOLD)
                 if self.config.get("unsold_with_llm", True) and opener is not None:
                     line += T.no_fee("拍品")
-            await self._say_a(a, f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"],
-                              head=self._head("流拍", a["seller_name"] or "辛辛拍卖行"))
+            text = f"{no} 号“{a['name']}”流拍。\n{line}"
+            # 流拍不在群里刷屏：私聊发给送拍的人；官方拍卖发给开拍的人。小窗发不出去再退回群里
+            to = str(a["seller_uid"] or "")
+            if not to and opener is not None:
+                to = str(opener.get_sender_id() or "")
+            if to and await self._pm_uid(to, str(a["group_id"]), "【拍卖行】" + text):
+                return
+            await self._say_a(a, text, a["open_msg_id"], head=self._head("流拍", a["seller_name"] or "辛辛拍卖行"))
             return
 
         self._open_events.pop(aid, None)
