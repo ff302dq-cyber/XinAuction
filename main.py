@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.17",
+    "6.0",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -54,6 +54,12 @@ class XinAuctionPlugin(Star):
     def _int(self, key: str, default: int) -> int:
         try:
             return int(self.config.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def _float(self, key: str, default: float) -> float:
+        try:
+            return float(self.config.get(key, default))
         except (TypeError, ValueError):
             return default
 
@@ -599,11 +605,22 @@ class XinAuctionPlugin(Star):
             if not item["appraised"]:
                 yield await self._f(event, f"{item['id']}号还没鉴定，先 {self._p()}jd {item['id']}。")
                 return
-            self.store.update_item(item["id"], status="escrow")
             base = max(10, int(item["value"]))
             start = self._round(random.randint(base // 2, base))
+            comment = f"藏品{item['id']}号，估价 {item['value']} 金币。"
+            buyer = self._quick_roll(uid)
+            if buyer:
+                # 藏品没有审核那一步，买家理由单独调一次模型，话费记给送拍的人
+                text = await self.llm.text(event, "auction_quick", T.quick_prompt(item["name"], name, buyer))
+                reason = clip(text, 100) if text else T.t_quick(buyer) + T.no_fee("拍品")
+                async for r in self._quick_sell(event, name=item["name"], comment=comment, seller_uid=uid,
+                                                seller_name=name, start=start, buyer=buyer, reason=reason,
+                                                item_id=item["id"]):
+                    yield r
+                return
+            self.store.update_item(item["id"], status="escrow")
             async for r in self._open(event, kind="collection", name=item["name"],
-                                      comment=f"藏品{item['id']}号，估价 {item['value']} 金币。",
+                                      comment=comment,
                                       seller_uid=uid, seller_name=name, item_id=item["id"],
                                       start=start):
                 yield r
@@ -628,10 +645,13 @@ class XinAuctionPlugin(Star):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
 
-        item_name, comment = None, None
+        item_name, comment, reason = None, None, None
+        buyer = self._quick_roll(uid)
         if self.config.get("review_with_llm", True):
+            # 快捷渠道的买家理由跟审核一起生成，不多扣话费
             data = await self.llm.json(event, "auction_review",
-                                       T.review_prompt(name, clip(content, 200), is_quote, bool(images)),
+                                       T.review_prompt(name, clip(content, 200), is_quote, bool(images),
+                                                       quick_buyer=buyer or ""),
                                        image_urls=images or None)
             if data is not None:
                 if data.get("accept") is False:
@@ -639,6 +659,7 @@ class XinAuctionPlugin(Star):
                     return
                 item_name = clip(data.get("name"), 20).strip("“”【】") or None
                 comment = clip(data.get("comment"), 60) or None
+                reason = clip(data.get("buyer_reason"), 100) or None
         if not item_name:
             if is_quote:
                 item_name = f"一句“{clip(content, 14)}”" if content else "一张来路不明的图片"
@@ -649,6 +670,13 @@ class XinAuctionPlugin(Star):
             if self.config.get("review_with_llm", True):
                 comment += T.no_fee("拍品")
         start = self._round(random.randint(self._int("user_start_min", 50), self._int("user_start_max", 2000)))
+        if buyer:
+            if not reason:
+                reason = T.t_quick(buyer) + (T.no_fee("拍品") if self.config.get("review_with_llm", True) else "")
+            async for r in self._quick_sell(event, name=item_name, comment=comment, seller_uid=uid,
+                                            seller_name=name, start=start, buyer=buyer, reason=reason):
+                yield r
+            return
         async for r in self._open(event, kind="quote" if is_quote else "user", name=item_name,
                                   comment=comment, seller_uid=uid, seller_name=name, start=start):
             yield r
@@ -688,12 +716,48 @@ class XinAuctionPlugin(Star):
             if owner:
                 origin = owner
         if not comment:
-            comment = random.choice(T.T_OFFICIAL).format(origin=origin) + (T.no_fee("拍品") if tried else "")
+            comment = T.official_line(origin) + (T.no_fee("拍品") if tried else "")
         start = self._round(random.randint(self._int("official_start_min", 100),
                                            self._int("official_start_max", 2000)))
         async for r in self._open(event, kind="official", name=name, comment=comment,
                                   seller_uid="", seller_name="辛辛拍卖行", origin=origin, start=start):
             yield r
+
+    def _quick_roll(self, uid: str) -> str | None:
+        """群友送拍时掷一次快捷渠道：中了返回买家（神秘买家或某位小天干），没中、或今天次数用完返回 None"""
+        if random.random() * 100 >= self._float("quick_pct", 15):
+            return None
+        w = self.store.wallet(uid)
+        used = int(w["quick_count"]) if w["quick_date"] == today() else 0
+        limit = self._int("quick_daily_limit", 3)
+        if limit > 0 and used >= limit:
+            return None
+        if random.random() * 100 < self._float("quick_mystery_pct", 30):
+            return T.MYSTERY
+        return random.choice(T.QUICK_BUYERS)
+
+    async def _quick_sell(self, event, *, name, comment, seller_uid, seller_name, start, buyer, reason,
+                          item_id=None):
+        """快捷渠道：还没开拍就被买走，钱直接打给送拍的人，照常抽成"""
+        w = self.store.wallet(seller_uid)
+        used = int(w["quick_count"]) if w["quick_date"] == today() else 0
+        self.store.set_field(seller_uid, "quick_date", today())
+        self.store.set_field(seller_uid, "quick_count", used + 1)
+        lo, hi = self._float("quick_mult_min", 1.2), self._float("quick_mult_max", 2.5)
+        price = self._round(int(start * random.uniform(min(lo, hi), max(lo, hi))))
+        fee = math.floor(price * self._int("commission_pct", 10) / 100)
+        left = self.store.add_coins(seller_uid, price - fee)
+        if item_id is not None:
+            self.store.update_item(item_id, owner=f"快捷渠道：{buyer}", value=price, status="sold")
+        who = "神秘买家" if buyer == T.MYSTERY else buyer
+        res = await self._fold(event, [
+            f"收到【{seller_name}】的拍品：“{name}”\n{comment}",
+            reason,
+            f"【还没开拍，{who}通过快捷渠道以 {price} 金币直接买走（起拍价 {start}）】\n"
+            f"【{seller_name} 到账 {price - fee} 金币，辛辛抽成 {fee}，现在有 {left}】",
+        ], "快捷成交", seller_name)
+        if res is not None:
+            yield res
 
     async def _open(self, event, *, kind, name, comment, seller_uid, seller_name, start,
                     origin="", item_id=None):

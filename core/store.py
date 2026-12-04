@@ -138,7 +138,9 @@ class Store:
                               # 0.5.2 新增：求老辛改成每日次数
                               ("qiu_date", "TEXT NOT NULL DEFAULT ''"), ("qiu_count", "INTEGER NOT NULL DEFAULT 0"),
                               # 0.5.5 新增：救济金每日次数
-                              ("jiuji_count", "INTEGER NOT NULL DEFAULT 0")):
+                              ("jiuji_count", "INTEGER NOT NULL DEFAULT 0"),
+                              # 6.0 新增：每天被快捷渠道买走几次
+                              ("quick_date", "TEXT NOT NULL DEFAULT ''"), ("quick_count", "INTEGER NOT NULL DEFAULT 0")):
                 try:
                     self._db.execute(f"ALTER TABLE wallet ADD COLUMN {col} {decl}")
                 except sqlite3.OperationalError:
@@ -190,7 +192,7 @@ class Store:
         return cur.rowcount == 1
 
     def set_field(self, uid: str, field: str, value):
-        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count", "yb_ts", "xs_date", "xs_count", "xs_ts", "rob_ts", "qiu_date", "qiu_count", "jiuji_count"}
+        assert field in {"jiuji_date", "qiu_ts", "tb_date", "tb_count", "yb_date", "yb_count", "yb_ts", "xs_date", "xs_count", "xs_ts", "rob_ts", "qiu_date", "qiu_count", "jiuji_count", "quick_date", "quick_count"}
         self.wallet(uid)
         self._q(f"UPDATE wallet SET {field}=? WHERE uid=?", (value, str(uid)))
 

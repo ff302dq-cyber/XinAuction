@@ -59,7 +59,11 @@ STYLE = (
     "大部分回复都用“我”，一条回复里本公子最多出现一次。"
     "说话简短、刻薄、好笑，不要长篇大论，不要写低俗下流的内容，不要真实@任何人。"
     "你的回复都会引用对方那条消息，大家一看就知道你在回谁，所以开头不要再叫对方的名字，直接说事。"
-    "群友和十天干的性别你不一定清楚，提到人的时候用ta，不要用他或她，更不要用它。"
+    "提到人的时候尽量不用人称代词，直接叫名字，或者用“这位”“对方”“买家”之类绕过去。"
+    "十天干的性别是固定的：甲木、丁火、己土、庚金、壬水是男的，非用代词就写他；乙木、丙火、戊土、癸水是女的，非用代词就写她。"
+    "你平时这样称呼大家：甲木叫老甲，乙木叫乙，丙火叫丙或者大饼，丁火叫丁公子，戊土叫老戊，己土叫小己，"
+    "庚金是你亲哥哥叫老哥，壬水叫老壬，癸水叫小癸。"
+    "群友和神秘人的性别你不知道，实在绕不开才写ta，绝对不要用它。"
     # 下面两个转义是直角引号和间隔点，源码里不直接写这两个符号
     "不要使用\u300c\u300d和\u00b7这几个符号。群友的名字要用【】括起来，比如【小明】；除此之外别动不动给东西套【】。"
     "提到别人的话或者某件东西时，用正常的双引号“”就行，很多时候什么符号都不加更自然。"
@@ -80,7 +84,7 @@ def banned_rule(words) -> str:
 
 # ========= 提示词 =========
 
-def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False) -> str:
+def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False, quick_buyer: str = "") -> str:
     if has_image:
         words = f"，配的文字是“{item}”" if item else ""
         source = (f"这是群友从群聊里引用的一条带图片的消息{words}。图片已经附上，"
@@ -90,6 +94,10 @@ def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False)
         source = "这是群友从群聊里引用的一句话，把这句话本身、或者话里提到的东西当成拍品。"
     else:
         source = "这是群友自己报上来的拍品。"
+    quick = quick_field = ""
+    if quick_buyer:
+        quick = f"\n收下的话还有一件事：{quick_rule(quick_buyer)}这段话写在 buyer_reason 里，不超过60字。"
+        quick_field = ', "buyer_reason": "买家是谁、为什么非要它"'
     return f"""群友【{sender}】想把下面这件东西交给你的拍卖行拍卖：“{item}”
 {source}
 判断收不收。{STRICT_RULE}
@@ -102,8 +110,8 @@ def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False)
 4. 完全不知所云、根本没法当成一件"东西"来拍的。
 其余的哪怕离谱、无聊、没用，都照收；没有废品，只有放错了地方的资源。
 收：整理成一个简短的拍品名（不超过20字，可以带调侃，比如一句问候可以叫"一句无聊的问候"），再用你的口吻写一句收货点评（不超过40字）。
-拒收：用你的口吻写一句拒绝的话（不超过40字）。
-只输出 JSON，不要别的：{{"accept": true, "name": "拍品名", "comment": "一句话"}}"""
+拒收：用你的口吻写一句拒绝的话（不超过40字）。{quick}
+只输出 JSON，不要别的：{{"accept": true, "name": "拍品名", "comment": "一句话"{quick_field}}}"""
 
 
 def official_item_prompt(origin: str) -> str:
@@ -149,14 +157,65 @@ def appraise_prompt(owner: str, name: str, look: str, truth: str, grade: str, va
 
 
 def qiu_prompt(sender: str, plea: str, give: int) -> str:
-    said = f"ta说：“{plea}”" if plea else "ta什么也没说，就眼巴巴看着你。"
+    said = f"这位群友说：“{plea}”" if plea else "这位群友什么也没说，就眼巴巴看着你。"
     if give > 0:
-        how = f"你决定给ta {give} 金币：嘴上嫌弃、手却很诚实地扔给ta。"
+        how = f"你决定施舍 {give} 金币：嘴上嫌弃、手却很诚实地扔了过去。"
     else:
-        how = "你决定一个金币都不给，毒舌地拒绝ta。"
+        how = "你决定一个金币都不给，毒舌地拒绝。"
     return f"""群友【{sender}】来求你施舍点金币。{said}
 {how}
-针对ta说的话回应，提到对方时用ta不用他她，2句以内，不超过60字。不要在回复里写具体金额。只输出你说的话。"""
+针对对方说的话回应，尽量不用人称代词，直接说事，2句以内，不超过60字。不要在回复里写具体金额。只输出你说的话。"""
+
+
+# ========= 十天干：性别和辛辛的叫法 =========
+
+MALE = {"甲木", "丁火", "己土", "庚金", "辛金", "壬水"}
+FEMALE = {"乙木", "丙火", "戊土", "癸水"}
+XIN_CALL = {
+    "甲木": "老甲", "乙木": "乙", "丙火": "大饼", "丁火": "丁公子", "戊土": "老戊",
+    "己土": "小己", "庚金": "老哥", "壬水": "老壬", "癸水": "小癸",
+}
+MYSTERY = "神秘买家"
+QUICK_BUYERS = [t for t in XIN_CALL]  # 九位小天干，辛辛自己除外
+
+
+def pronoun(who: str) -> str:
+    return "他" if who in MALE else "她" if who in FEMALE else ""
+
+
+def call(who: str) -> str:
+    """辛辛嘴里怎么叫这个人"""
+    return XIN_CALL.get(who, who)
+
+
+# ========= 快捷渠道 =========
+
+def buyer_desc(buyer: str) -> str:
+    if buyer == MYSTERY:
+        return "一位不肯露面、出手阔绰的神秘买家"
+    return f"{buyer}（{pronoun(buyer) or 'ta'}，你平时叫{call(buyer)}）"
+
+
+def quick_rule(buyer: str) -> str:
+    return (f"这件东西还没开拍，就被{buyer_desc(buyer)}通过快捷渠道直接高价买走了。"
+            f"用你的口吻说清楚买家是谁、为什么非要这件东西，理由要贴着这件东西编，可以离谱但要像那么回事，"
+            f"提到买家时按你平时的叫法，尽量不用人称代词。不要写具体金额，金额系统会另外写。")
+
+
+def quick_prompt(item: str, seller: str, buyer: str) -> str:
+    return f"""群友【{seller}】把藏品“{item}”交给你的拍卖行拍卖。
+{quick_rule(buyer)}1到2句，不超过60字。只输出你说的话。"""
+
+
+T_QUICK = [
+    "还没开拍就有人截胡了。{buyer}点名要这件，说是找了很久，我懒得问为什么。",
+    "{buyer}托人连夜递话，非要这件不可，价钱随我开。行吧，有钱就是道理。",
+    "这件刚挂上去，{buyer}就派人来了，说再晚一步就要后悔一辈子。我信了，钱是真的。",
+]
+
+
+def t_quick(buyer: str) -> str:
+    return random.choice(T_QUICK).format(buyer="一位神秘买家" if buyer == MYSTERY else call(buyer))
 
 
 # ========= 模板（不调模型时用）=========
@@ -195,8 +254,17 @@ DANGER_KEYWORDS = ["器官", "尸体", "毒品", "冰毒", "海洛因", "大麻"
 T_OFFICIAL = [
     "此物原属{origin}，经癸水之手流入本行。我不问来路。",
     "{origin}的旧物，品相一般，故事倒是不少。",
-    "从{origin}那里来的。ta大概还没发现丢了。",
 ]
+T_OFFICIAL_PRON = "从{origin}那里来的。{pron}大概还没发现丢了。"
+
+
+def official_line(origin: str) -> str:
+    """官方拍品的固定台词：带代词的那句按原主人换成他或她，原主人性别不明或者是辛金自己就不用这句"""
+    pool = list(T_OFFICIAL)
+    pron = pronoun(origin)
+    if pron and origin != "辛金":
+        pool.append(T_OFFICIAL_PRON.replace("{pron}", pron))
+    return random.choice(pool).format(origin=origin)
 T_UNSOLD = [
     "没人要？意料之中。",
     "一口价都没有。拿回去，换个时候再来碰碰运气。",
