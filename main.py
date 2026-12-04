@@ -10,6 +10,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Plain, Reply
 from astrbot.api.star import Context, Star, register
 
+from .core import schedule as S
 from .core import texts as T
 from .core.items import ALL_ITEMS, ITEMS
 from .core.llm import XinLLM, clip
@@ -30,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.5",
+    "6.6",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -46,6 +47,7 @@ class XinAuctionPlugin(Star):
         self._hb_tasks: dict[int, asyncio.Task] = {}
         self._offers: dict[str, dict] = {}  # 巡视时辛辛的开价，等群友回 _mai
         self._resumed = False
+        self._sched_task = None
         self._bot = None  # 最近一次见到的协议端，落槌这类主动消息折叠时要用
         self._self_id = "0"
 
@@ -352,6 +354,10 @@ class XinAuctionPlugin(Star):
         if self._resumed:
             return
         self._resumed = True
+        try:
+            self._sched_task = asyncio.get_running_loop().create_task(self._sched_loop())
+        except RuntimeError:
+            pass
         for a in self.store.active_auctions():
             self._schedule(int(a["id"]))
         for h in self.store.active_hongbao():
@@ -361,11 +367,114 @@ class XinAuctionPlugin(Star):
         self._ensure_resumed()
 
     async def terminate(self):
+        if self._sched_task:
+            self._sched_task.cancel()
         for task in list(self._tasks.values()) + list(self._hb_tasks.values()):
             task.cancel()
         self._tasks.clear()
         self._hb_tasks.clear()
         self.store.close()
+
+    # ========= 营业时间 =========
+
+    CMDS = {"auc", "aucr", "tb", "jd", "sell", "qian", "cang", "rich", "give", "remit", "jiuji", "qiu",
+            "xinhelp", "shop", "gm", "hb", "bi", "slot", "xs", "mai", "rob"}
+
+    def _rules(self):
+        return S.parse(self._list("schedule_rules"))
+
+    def _want_open(self) -> bool:
+        """按时间表现在该不该开门。没开时间表、或者规则一条都没写对，就一直开着"""
+        if not self.config.get("schedule_on", True):
+            return True
+        rules = self._rules()
+        return not rules or S.is_open(rules)
+
+    def _paused(self) -> bool:
+        """打烊中：时间表说关门，或者已经关门了但开门的收尾（顺延到期时间）还没做完"""
+        return not self._want_open() or self.store.kv_get("sched_state", "open") == "closed"
+
+    def _sched_fmt(self, text: str) -> str:
+        rules = self._rules()
+        return text.replace("{next}", S.fmt(S.next_open(rules))).replace("{close}", S.fmt(S.next_close(rules)))
+
+    def _groups(self) -> dict:
+        try:
+            groups = json.loads(self.store.kv_get("sched_groups", "{}") or "{}")
+        except ValueError:
+            groups = {}
+        return groups if isinstance(groups, dict) else {}
+
+    def _remember_group(self, event) -> None:
+        gid = str(event.get_group_id() or "")
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        if not gid or not umo:
+            return
+        groups = self._groups()
+        if groups.get(gid) != umo:
+            groups[gid] = umo
+            self.store.kv_set("sched_groups", json.dumps(groups, ensure_ascii=False))
+
+    async def _notice_all(self, text: str) -> None:
+        groups = self._groups()
+        for a in self.store.active_auctions():
+            groups.setdefault(str(a["group_id"]), a["umo"])
+        for gid, umo in groups.items():
+            try:
+                await self.context.send_message(umo, MessageChain([Plain(text=text)]))
+            except Exception as e:
+                logger.warning(f"[拍卖行] 开关门播报发到 {gid} 失败: {e}")
+
+    async def _sched_check(self) -> None:
+        """时间表一变就切换：关门时记下几点关的；开门时把闭市那段时间补给在拍的东西"""
+        want = self._want_open()
+        state = self.store.kv_get("sched_state", "open")
+        if not want and state != "closed":
+            self.store.kv_set("sched_state", "closed")
+            self.store.kv_set("sched_closed_at", time.time())
+            await self._notice_all(self._sched_fmt(str(self.config.get(
+                "schedule_close_notice", "") or "辛辛拍卖行打烊了，在拍的东西全部暂停计时。下次开张：{next}")))
+        elif want and state == "closed":
+            since = float(self.store.kv_get("sched_closed_at", "0") or 0)
+            delta = time.time() - since if since > 0 else 0
+            self.store.shift_deadlines(delta, since)
+            for o in self._offers.values():
+                o["expire"] = float(o.get("expire", 0)) + delta
+            self.store.kv_set("sched_state", "open")
+            await self._notice_all(self._sched_fmt(str(self.config.get(
+                "schedule_open_notice", "") or "开拍卖了！辛辛拍卖行开门营业，营业到 {close}。")))
+
+    async def _sched_loop(self):
+        while True:
+            try:
+                await self._sched_check()
+                await asyncio.sleep(20)
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logger.warning(f"[拍卖行] 营业时间检查出错: {e}")
+                await asyncio.sleep(30)
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=100100)
+    async def on_closed(self, event: AstrMessageEvent):
+        """打烊期间辛辛的指令一律不接（出价也算），只回下次开张时间"""
+        if not getattr(event, "is_at_or_wake_command", True) and not BID_RE.match(str(event.message_str or "")):
+            return
+        t = str(event.message_str or "").strip().lstrip("/_" + self._p()).strip()
+        m = re.match(r"[A-Za-z]+", t)
+        if not m or m.group(0).lower() not in self.CMDS:
+            return
+        self._remember_group(event)
+        await self._sched_check()  # 刚到点还没来得及切换的话，当场切过去
+        if not self._paused():
+            return
+        event.stop_event()
+        try:
+            event.should_call_llm(False)
+        except Exception:
+            pass
+        yield self._r(event, self._sched_fmt(str(self.config.get(
+            "schedule_closed_reply", "") or "拍卖行打烊中，下次开张：{next}")))
 
     # ========= 拍卖计时 =========
 
@@ -377,6 +486,9 @@ class XinAuctionPlugin(Star):
     async def _run_auction(self, aid: int):
         try:
             while True:
+                if self._paused():
+                    await asyncio.sleep(20)  # 打烊中计时冻结，开门后到期时间会顺延
+                    continue
                 a = self.store.auction(aid)
                 if a is None or a["status"] != "active":
                     return
@@ -385,7 +497,7 @@ class XinAuctionPlugin(Star):
                     await self._settle(aid)
                     return
                 if left > 60:
-                    await asyncio.sleep(left - 60)
+                    await asyncio.sleep(min(left - 60, 60))
                     continue
                 if not a["warned"]:
                     self.store.update_auction(aid, warned=1)
@@ -1445,7 +1557,7 @@ class XinAuctionPlugin(Star):
     async def on_password(self, event: AstrMessageEvent):
         """有人一字不差发出口令就算抢红包"""
         gid = str(event.get_group_id() or "")
-        if not gid:
+        if not gid or self._paused():
             return
         text = self._norm(re.sub(r"^\s*[/_]", "", str(event.message_str or "")))
         if not text:
@@ -1474,10 +1586,17 @@ class XinAuctionPlugin(Star):
 
     async def _run_hb(self, hb_id: int):
         try:
-            h = self.store.hongbao(hb_id)
-            if h is None or h["status"] != "active":
-                return
-            await asyncio.sleep(max(0.5, float(h["expire_ts"]) - time.time()))
+            while True:
+                if self._paused():
+                    await asyncio.sleep(20)  # 打烊中红包不过期，开门后顺延
+                    continue
+                h = self.store.hongbao(hb_id)
+                if h is None or h["status"] != "active":
+                    return
+                left = float(h["expire_ts"]) - time.time()
+                if left <= 0:
+                    break
+                await asyncio.sleep(max(0.5, min(left, 60)))
             await self._finish_hb(hb_id, "expired")
         except asyncio.CancelledError:
             pass

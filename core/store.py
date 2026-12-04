@@ -407,6 +407,16 @@ class Store:
                 self.add_coins(h["sender_uid"], left)
             return left
 
+    def shift_deadlines(self, delta: float, since: float) -> None:
+        """闭市那段时间不算：在拍的拍卖、没抢完的红包、闭市时还有效的冠名，到期时间统统往后推"""
+        if delta <= 0:
+            return
+        with self._lock:
+            self._db.execute("UPDATE auctions SET end_ts=end_ts+? WHERE status='active'", (delta,))
+            self._db.execute("UPDATE hongbao SET expire_ts=expire_ts+? WHERE status='active'", (delta,))
+            self._db.execute("UPDATE guanming SET expire_ts=expire_ts+? WHERE expire_ts>?", (delta, since))
+            self._db.commit()
+
     # ========= 杂项 =========
 
     def kv_get(self, k: str, default: str = "") -> str:
