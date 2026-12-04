@@ -84,7 +84,8 @@ def banned_rule(words) -> str:
 
 # ========= 提示词 =========
 
-def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False, quick_buyer: str = "") -> str:
+def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False, quick_buyer: str = "",
+                  quick_judge=None) -> str:
     if has_image:
         words = f"，配的文字是“{item}”" if item else ""
         source = (f"这是群友从群聊里引用的一条带图片的消息{words}。图片已经附上，"
@@ -95,7 +96,10 @@ def review_prompt(sender: str, item: str, quoted: bool, has_image: bool = False,
     else:
         source = "这是群友自己报上来的拍品。"
     quick = quick_field = ""
-    if quick_buyer:
+    if quick_judge:
+        quick = f"\n收下的话还有一件事：{quick_judge_rule(*quick_judge)}说的话写在 buyer_reason 里，不超过60字。"
+        quick_field = ', "quick_buy": true, "buyer": "买家，写上面列出的名字", "mult": 1.8, "buyer_reason": "买家是谁、为什么非要它"'
+    elif quick_buyer:
         quick = f"\n收下的话还有一件事：{quick_rule(quick_buyer)}这段话写在 buyer_reason 里，不超过60字。"
         quick_field = ', "buyer_reason": "买家是谁、为什么非要它"'
     return f"""群友【{sender}】想把下面这件东西交给你的拍卖行拍卖：“{item}”
@@ -200,6 +204,43 @@ def quick_rule(buyer: str) -> str:
     return (f"这件东西还没开拍，就被{buyer_desc(buyer)}通过快捷渠道直接高价买走了。"
             f"用你的口吻说清楚买家是谁、为什么非要这件东西，理由要贴着这件东西编，可以离谱但要像那么回事，"
             f"提到买家时按你平时的叫法，尽量不用人称代词。不要写具体金额，金额系统会另外写。")
+
+
+def _buyer_menu() -> str:
+    people = "、".join(f"{t}（{pronoun(t)}，你叫{call(t)}）" for t in QUICK_BUYERS)
+    return f"{MYSTERY}（不肯露面、出手阔绰，身份不明）、{people}"
+
+
+def quick_judge_rule(lo: float, hi: float) -> str:
+    """真判断模式：辛辛自己看懂拍品，决定卖不卖、卖给谁、出几倍价"""
+    return (f"这件东西还没开拍，就有人想通过快捷渠道直接高价买走。这次由你来判断："
+            f"买家从这些人里挑一个最可能想要它的：{_buyer_menu()}。挑的时候看这件东西跟谁最沾边，"
+            f"比如跟某位天干的身份、爱好、旧物、糗事有关，就让那位来抢；实在跟谁都不沾边，就让{MYSTERY}来。"
+            f"成交价是起拍价的 {lo:g} 到 {hi:g} 倍，一位小数，买家越想要、东西越稀罕，倍数越高；大多数时候在中间，顶格的倍数要留给真正稀罕的东西。"
+            f"要是这件东西实在没人会要，也可以不卖，quick_buy 写 false，那就正常开拍。"
+            f"卖的话，用你的口吻说清楚买家是谁、为什么非要这件东西，理由要贴着这件东西编，可以离谱但要像那么回事，"
+            f"提到买家时按你平时的叫法，尽量不用人称代词。不要写具体金额，金额系统会另外写。")
+
+
+def quick_judge_prompt(item: str, seller: str, value: int, lo: float, hi: float) -> str:
+    return f"""群友【{seller}】把藏品“{item}”（估价 {value} 金币）交给你的拍卖行拍卖。
+{quick_judge_rule(lo, hi)}说的话写在 buyer_reason 里，1到2句，不超过60字。
+只输出 JSON：{{"quick_buy": true, "buyer": "买家，写上面列出的名字", "mult": 1.8, "buyer_reason": "买家是谁、为什么非要它"}}"""
+
+
+def quick_buyer_name(v) -> str | None:
+    """模型写的买家：认天干全名、辛辛的叫法和神秘买家，别的不认"""
+    v = str(v or "").strip().strip("“”【】")
+    if not v:
+        return None
+    if v in QUICK_BUYERS or v == MYSTERY:
+        return v
+    for t, c in XIN_CALL.items():
+        if v == c:
+            return t
+    if "神秘" in v:
+        return MYSTERY
+    return None
 
 
 def quick_prompt(item: str, seller: str, buyer: str) -> str:
@@ -366,6 +407,19 @@ def xunshi_prompt(owner: str, name: str, look: str, truth: str, grade: str, valu
     return f"""你在巡视群友【{owner}】的藏宝阁，看上了一件东西：“{name}”{('（' + detail + '）') if detail else ''}，估价 {value} 金币。
 你打算出 {price} 金币收走它。{XS_TIER_HINT[tier]}
 针对这件东西本身说一两句开价的话，不超过60字。不要写具体金额，金额系统会另外写。只输出你说的话。"""
+
+
+def xunshi_judge_prompt(owner: str, items: list) -> str:
+    """真判断模式：辛辛自己从藏宝阁里挑一件、定开价档位和倍数。items: [(编号, 名字, 细节, 估价)]"""
+    listed = "\n".join(f"- {iid}号 “{name}”{('（' + detail + '）') if detail else ''}，估价 {value} 金币"
+                        for iid, name, detail, value in items)
+    tiers = "\n".join(f"- {t}：估价的 {lo:g} 到 {hi:g} 倍。{XS_TIER_HINT[t]}" for t, _, lo, hi in XS_TIERS)
+    return f"""你在巡视群友【{owner}】的藏宝阁，下面是你看到的东西：
+{listed}
+这次由你自己判断：挑一件你最想收的，再定开价档位和倍数。东西越合你的口味、越稀罕、越有故事，越容易惊艳；平平无奇的给正常价；看不上眼又想顺手收的就给苍蝇腿。档位有这三种：
+{tiers}
+你很挑剔，惊艳很少见，大概七八次巡视才有一次；大部分时候是正常价或者苍蝇腿。倍数写一位小数，要在所选档位的范围里。然后针对这件东西本身说一两句开价的话，不超过60字，语气跟档位一致。不要写具体金额，金额系统会另外写。
+只输出 JSON：{{"id": 12, "tier": "正常", "mult": 1.0, "line": "开价的话"}}"""
 
 
 T_XS_EMPTY = "藏宝阁空空如也，你让我巡视什么？先去淘点东西回来。"

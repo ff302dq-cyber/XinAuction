@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.0",
+    "6.1",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -611,13 +611,26 @@ class XinAuctionPlugin(Star):
             buyer = self._quick_roll(uid)
             if buyer:
                 # 藏品没有审核那一步，买家理由单独调一次模型，话费记给送拍的人
-                text = await self.llm.text(event, "auction_quick", T.quick_prompt(item["name"], name, buyer))
-                reason = clip(text, 100) if text else T.t_quick(buyer) + T.no_fee("拍品")
-                async for r in self._quick_sell(event, name=item["name"], comment=comment, seller_uid=uid,
-                                                seller_name=name, start=start, buyer=buyer, reason=reason,
-                                                item_id=item["id"]):
-                    yield r
-                return
+                mult, sell = None, True
+                if self._quick_judge():
+                    data = await self.llm.json(event, "auction_quick", T.quick_judge_prompt(
+                        item["name"], name, int(item["value"]), *self._quick_range()))
+                    got = self._quick_parse(data)
+                    if got == "no":
+                        sell = False
+                    elif got:
+                        buyer, mult, reason = got
+                    else:  # 真判断没成：代码定买家和倍数，配预设理由
+                        reason = T.t_quick(buyer) + T.no_fee("拍品")
+                else:
+                    text = await self.llm.text(event, "auction_quick", T.quick_prompt(item["name"], name, buyer))
+                    reason = clip(text, 100) if text else T.t_quick(buyer) + T.no_fee("拍品")
+                if sell:
+                    async for r in self._quick_sell(event, name=item["name"], comment=comment, seller_uid=uid,
+                                                    seller_name=name, start=start, buyer=buyer, reason=reason,
+                                                    item_id=item["id"], mult=mult):
+                        yield r
+                    return
             self.store.update_item(item["id"], status="escrow")
             async for r in self._open(event, kind="collection", name=item["name"],
                                       comment=comment,
@@ -645,13 +658,15 @@ class XinAuctionPlugin(Star):
             yield await self._f(event, T.T_REJECT_DIRTY)
             return
 
-        item_name, comment, reason = None, None, None
+        item_name, comment, reason, mult = None, None, None, None
         buyer = self._quick_roll(uid)
+        judge = bool(buyer) and self._quick_judge()
         if self.config.get("review_with_llm", True):
-            # 快捷渠道的买家理由跟审核一起生成，不多扣话费
+            # 快捷渠道的买家理由（真判断时连买家和倍数）跟审核一起生成，不多扣话费
             data = await self.llm.json(event, "auction_review",
                                        T.review_prompt(name, clip(content, 200), is_quote, bool(images),
-                                                       quick_buyer=buyer or ""),
+                                                       quick_buyer=buyer or "",
+                                                       quick_judge=self._quick_range() if judge else None),
                                        image_urls=images or None)
             if data is not None:
                 if data.get("accept") is False:
@@ -659,7 +674,14 @@ class XinAuctionPlugin(Star):
                     return
                 item_name = clip(data.get("name"), 20).strip("“”【】") or None
                 comment = clip(data.get("comment"), 60) or None
-                reason = clip(data.get("buyer_reason"), 100) or None
+                if judge:
+                    got = self._quick_parse(data)
+                    if got == "no":
+                        buyer = None
+                    elif got:
+                        buyer, mult, reason = got
+                else:
+                    reason = clip(data.get("buyer_reason"), 100) or None
         if not item_name:
             if is_quote:
                 item_name = f"一句“{clip(content, 14)}”" if content else "一张来路不明的图片"
@@ -674,7 +696,7 @@ class XinAuctionPlugin(Star):
             if not reason:
                 reason = T.t_quick(buyer) + (T.no_fee("拍品") if self.config.get("review_with_llm", True) else "")
             async for r in self._quick_sell(event, name=item_name, comment=comment, seller_uid=uid,
-                                            seller_name=name, start=start, buyer=buyer, reason=reason):
+                                            seller_name=name, start=start, buyer=buyer, reason=reason, mult=mult):
                 yield r
             return
         async for r in self._open(event, kind="quote" if is_quote else "user", name=item_name,
@@ -736,15 +758,41 @@ class XinAuctionPlugin(Star):
             return T.MYSTERY
         return random.choice(T.QUICK_BUYERS)
 
+    def _quick_judge(self) -> bool:
+        """快捷渠道这次要不要让辛辛真判断（看懂拍品再定买家和倍数）"""
+        return random.random() * 100 < self._float("quick_judge_pct", 50)
+
+    def _quick_range(self) -> tuple[float, float]:
+        lo, hi = self._float("quick_mult_min", 1.2), self._float("quick_mult_max", 2.5)
+        return min(lo, hi), max(lo, hi)
+
+    def _quick_parse(self, data):
+        """真判断的结果：不卖返回 "no"；读得出买家、倍数、理由返回 (买家, 倍数, 理由)；哪样读不出返回 None"""
+        if not isinstance(data, dict):
+            return None
+        if data.get("quick_buy") is False:
+            return "no"
+        buyer = T.quick_buyer_name(data.get("buyer"))
+        reason = clip(data.get("buyer_reason"), 100)
+        try:
+            mult = float(data.get("mult"))
+        except (TypeError, ValueError):
+            return None
+        if buyer is None or not reason or mult != mult:
+            return None
+        lo, hi = self._quick_range()
+        return buyer, max(lo, min(hi, mult)), reason
+
     async def _quick_sell(self, event, *, name, comment, seller_uid, seller_name, start, buyer, reason,
-                          item_id=None):
+                          item_id=None, mult=None):
         """快捷渠道：还没开拍就被买走，钱直接打给送拍的人，照常抽成"""
         w = self.store.wallet(seller_uid)
         used = int(w["quick_count"]) if w["quick_date"] == today() else 0
         self.store.set_field(seller_uid, "quick_date", today())
         self.store.set_field(seller_uid, "quick_count", used + 1)
-        lo, hi = self._float("quick_mult_min", 1.2), self._float("quick_mult_max", 2.5)
-        price = self._round(int(start * random.uniform(min(lo, hi), max(lo, hi))))
+        if mult is None:
+            mult = random.uniform(*self._quick_range())
+        price = self._round(int(start * mult))
         fee = math.floor(price * self._int("commission_pct", 10) / 100)
         left = self.store.add_coins(seller_uid, price - fee)
         if item_id is not None:
@@ -1560,17 +1608,47 @@ class XinAuctionPlugin(Star):
         if random.randint(1, 100) > chance:
             yield await self._f(event, random.choice(T.T_XS_NOTHING))
             return
-        item = random.choice(items)
-        tier, _, lo, hi = random.choices(T.XS_TIERS, [t[1] for t in T.XS_TIERS], k=1)[0]
-        value = max(20, int(item["value"]))
-        price = max(1, int(round(value * random.uniform(lo, hi))))
-        if price >= 100:
-            price = self._round(price, 10)
-        text = await self.llm.text(
-            event, "xunshi",
-            T.xunshi_prompt(name, item["name"], item["look"], item["truth"], item["grade"], value, tier, price),
-        )
-        line = clip(text, 100) if text else random.choice(T.T_XS_LINE[tier]) + T.no_fee("藏品")
+        item = line = None
+        if random.random() * 100 < self._float("xs_judge_pct", 50):
+            # 真判断：辛辛自己从最多 10 件里挑一件，定档位和倍数；哪样读不出就退回代码随机加预设台词
+            pool = random.sample(items, min(10, len(items)))
+            listed = [(int(x["id"]), x["name"], "，".join(v for v in (x["look"], x["truth"], x["grade"]) if v),
+                       max(20, int(x["value"]))) for x in pool]
+            data = await self.llm.json(event, "xunshi", T.xunshi_judge_prompt(name, listed))
+            tiers = {t[0]: t for t in T.XS_TIERS}
+            by_id = {int(x["id"]): x for x in pool}
+            try:
+                pick = by_id.get(int(data.get("id"))) if data else None
+                mult = float(data.get("mult")) if data else float("nan")
+            except (TypeError, ValueError):
+                pick, mult = None, float("nan")
+            tier = str(data.get("tier", "")).strip() if data else ""
+            said = clip(data.get("line"), 100) if data else ""
+            if pick is not None and tier in tiers and mult == mult and said:
+                _, _, lo, hi = tiers[tier]
+                item, line = pick, said
+                value = max(20, int(item["value"]))
+                price = max(1, int(round(value * max(lo, min(hi, mult)))))
+            else:
+                item = random.choice(items)
+                tier, _, lo, hi = random.choices(T.XS_TIERS, [t[1] for t in T.XS_TIERS], k=1)[0]
+                value = max(20, int(item["value"]))
+                price = max(1, int(round(value * random.uniform(lo, hi))))
+                line = random.choice(T.T_XS_LINE[tier]) + T.no_fee("藏品")
+            if price >= 100:
+                price = self._round(price, 10)
+        if item is None:
+            item = random.choice(items)
+            tier, _, lo, hi = random.choices(T.XS_TIERS, [t[1] for t in T.XS_TIERS], k=1)[0]
+            value = max(20, int(item["value"]))
+            price = max(1, int(round(value * random.uniform(lo, hi))))
+            if price >= 100:
+                price = self._round(price, 10)
+            text = await self.llm.text(
+                event, "xunshi",
+                T.xunshi_prompt(name, item["name"], item["look"], item["truth"], item["grade"], value, tier, price),
+            )
+            line = clip(text, 100) if text else random.choice(T.T_XS_LINE[tier]) + T.no_fee("藏品")
         minutes = max(1, self._int("xs_offer_minutes", 10))
         self._offers[uid] = {"item_id": int(item["id"]), "price": price, "expire": time.time() + minutes * 60}
         yield await self._s(event, (
