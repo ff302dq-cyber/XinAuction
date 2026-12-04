@@ -1,7 +1,7 @@
 name: astrbot_plugin_xin_auction
 display_name: 辛辛拍卖行
 desc: 辛金的拍卖行：拍卖、引用拍卖、官方拍卖、淘宝鉴定、卖给辛辛、富豪榜、求求老辛、商店冠名、口令红包、押宝
-version: "6.3"
+version: "6.4"
 author: 菌菌
 repo: https://github.com/ff302dq-cyber/XinAuction
 support_platforms:

@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.3",
+    "6.4",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -1165,7 +1165,10 @@ class XinAuctionPlugin(Star):
         self.store.set_field(uid, "jiuji_date", today())
         self.store.set_field(uid, "jiuji_count", count + 1)
         left = self.store.add_coins(uid, self._int("jiuji_amount", 500))
-        yield await self._s(event, f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。")
+        text = f"救济金 {self._int('jiuji_amount', 500)} 金币到账，现在有 {left}。省着点花。"
+        if await self._pm(event, "【拍卖行】" + text):
+            return
+        yield await self._s(event, text)
 
     @filter.command("qiu")
     async def cmd_qiu(self, event: AstrMessageEvent):
