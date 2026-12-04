@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.2",
+    "6.3",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -916,7 +916,10 @@ class XinAuctionPlugin(Star):
         pay = math.floor(int(item["value"]) * self._int("sell_ratio", 60) / 100)
         self.store.update_item(item["id"], owner="辛辛拍卖行", status="sold")
         left = self.store.add_coins(uid, pay)
-        yield await self._s(event, f"{item['id']}号“{item['name']}”我收了，{pay} 金币拿去。你现在有 {left} 金币。")
+        text = f"{item['id']}号“{item['name']}”我收了，{pay} 金币拿去。你现在有 {left} 金币。"
+        if await self._pm(event, "【拍卖行】" + text):
+            return
+        yield await self._s(event, text)
 
     # ========= 查看 =========
 
