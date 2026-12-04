@@ -30,7 +30,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "0.5.16",
+    "0.5.17",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -143,6 +143,22 @@ class XinAuctionPlugin(Star):
         if self.config.get("fail_private_fallback", False):
             return self._r(event, text)
         return None
+
+    async def _pm(self, event, text: str) -> bool:
+        """成功的结果发小窗：先走好友私聊，再带群号走临时会话。发成功返回 True，发不出去由调用方退回群里"""
+        gid = str(event.get_group_id() or "")
+        uid = str(event.get_sender_id() or "")
+        ways = [{}] + ([{"group_id": int(gid)}] if gid.isdigit() else [])
+        for extra in ways:
+            try:
+                ret = await event.bot.call_action("send_private_msg", user_id=int(uid), message=text, **extra)
+                if isinstance(ret, dict) and (ret.get("status") == "failed" or ret.get("retcode") not in (None, 0)):
+                    raise RuntimeError(str(ret))
+                return True
+            except Exception as e:
+                way = "临时会话" if extra else "好友私聊"
+                logger.warning(f"[拍卖行] 小窗用{way}发给 {uid} 失败: {e}")
+        return False
 
     @staticmethod
     def _name(event: AstrMessageEvent) -> str:
@@ -379,7 +395,12 @@ class XinAuctionPlugin(Star):
                     T.unsold_prompt(a["name"], a["seller_name"] or "辛辛拍卖行", int(a["start_price"]),
                                     a["kind"] == "official"),
                 )
-            line = clip(line, 80) if line else random.choice(T.T_UNSOLD)
+            if line:
+                line = clip(line, 80)
+            else:
+                line = random.choice(T.T_UNSOLD)
+                if self.config.get("unsold_with_llm", True) and opener is not None:
+                    line += T.no_fee("拍品")
             await self._say_a(a, f"{no} 号“{a['name']}”流拍。\n{line}", a["open_msg_id"],
                               head=self._head("流拍", a["seller_name"] or "辛辛拍卖行"))
             return
@@ -405,7 +426,11 @@ class XinAuctionPlugin(Star):
                 T.remark_prompt(a["name"], winner_name, price, int(a["start_price"]),
                                 int(a["bids"]), a["seller_name"] or "辛辛拍卖行"),
             )
-        lines.append(clip(remark, 160) if remark else T.t_remark(price, int(a["start_price"])))
+        if remark:
+            lines.append(clip(remark, 160))
+        else:
+            tried = self.config.get("remark_with_llm", True) and event is not None
+            lines.append(T.t_remark(price, int(a["start_price"])) + (T.no_fee("成交") if tried else ""))
         await self._say_a(a, "\n".join(lines), a["top_msg_id"] or a["open_msg_id"],
                           head=self._head("拍卖结果", winner_name))
 
@@ -619,7 +644,10 @@ class XinAuctionPlugin(Star):
                 item_name = f"一句“{clip(content, 14)}”" if content else "一张来路不明的图片"
             else:
                 item_name = clip(content, 30)
-        comment = comment or random.choice(T.T_RECEIVE)
+        if not comment:
+            comment = random.choice(T.T_RECEIVE)
+            if self.config.get("review_with_llm", True):
+                comment += T.no_fee("拍品")
         start = self._round(random.randint(self._int("user_start_min", 50), self._int("user_start_max", 2000)))
         async for r in self._open(event, kind="quote" if is_quote else "user", name=item_name,
                                   comment=comment, seller_uid=uid, seller_name=name, start=start):
@@ -648,7 +676,8 @@ class XinAuctionPlugin(Star):
 
         origin = random.choice(self._list("tiangan_pool") or ["神秘人"])
         name = comment = None
-        if random.randint(1, 100) <= self._int("official_ai_probability", 30):
+        tried = random.randint(1, 100) <= self._int("official_ai_probability", 30)
+        if tried:
             data = await self.llm.json(event, "auction_official", T.official_item_prompt(origin))
             if data:
                 name, comment = clip(data.get("name"), 20).strip("“”【】") or None, clip(data.get("comment"), 60) or None
@@ -658,7 +687,8 @@ class XinAuctionPlugin(Star):
             owner = next((t for t in self._list("tiangan_pool") if name.startswith(t)), None)
             if owner:
                 origin = owner
-        comment = comment or random.choice(T.T_OFFICIAL).format(origin=origin)
+        if not comment:
+            comment = random.choice(T.T_OFFICIAL).format(origin=origin) + (T.no_fee("拍品") if tried else "")
         start = self._round(random.randint(self._int("official_start_min", 100),
                                            self._int("official_start_max", 2000)))
         async for r in self._open(event, kind="official", name=name, comment=comment,
@@ -712,11 +742,12 @@ class XinAuctionPlugin(Star):
         data = await self.llm.json(event, "treasure_draw", T.treasure_prompt(category, grade, value, seed)) or {}
         item_name = clip(data.get("name"), 15).strip("“”【】") or clip(seed, 15)
         look = clip(data.get("look"), 50) or "灰扑扑的，看不出名堂。"
+        note = "" if clip(data.get("look"), 50) else T.no_fee("宝物")  # 说明只给人看，不存进库
         truth = clip(data.get("truth"), 50) or f"一件{grade}"
         iid = self.store.add_item(uid, item_name, look=look, truth=truth, grade=grade,
                                   value=value, appraised=False, source="tb")
         yield await self._s(event, 
-            f"【{name}】花 {cost} 金币淘到一件宝物 {iid}号：{item_name}\n{look}\n"
+            f"【{name}】花 {cost} 金币淘到一件宝物 {iid}号：{item_name}\n{look}{note}\n"
             f"是宝是草，发 {self._p()}jd {iid} 让我替你掌眼。"
         )
 
@@ -749,7 +780,7 @@ class XinAuctionPlugin(Star):
         self.store.update_item(item["id"], appraised=1)
         ratio = self._int("sell_ratio", 60)
         yield await self._s(event, 
-            f"{clip(text, 200) if text else T.T_APPRAISE.get(item['grade'], '')}\n"
+            f"{clip(text, 200) if text else T.T_APPRAISE.get(item['grade'], '') + T.no_fee('宝物')}\n"
             f"【{item['id']}号 {item['name']} → {item['truth']}｜{item['grade']}｜估价 {item['value']} 金币】\n"
             f"可以 {self._p()}sell {item['id']} 按估价的 {ratio}% 卖给我，或者 {self._p()}auc {item['id']}号 拿去拍卖。"
         )
@@ -783,7 +814,10 @@ class XinAuctionPlugin(Star):
         event.stop_event()
         uid = str(event.get_sender_id())
         w = self.store.wallet(uid, self._name(event))
-        yield await self._s(event, f"【{w['name']}】现有 {w['coins']} 金币。")
+        text = f"【{w['name']}】现有 {w['coins']} 金币。"
+        if event.get_group_id() and await self._pm(event, "【拍卖行】" + text):
+            return
+        yield await self._s(event, text)
 
     @filter.command("cang")
     async def cmd_cang(self, event: AstrMessageEvent):
@@ -1472,7 +1506,7 @@ class XinAuctionPlugin(Star):
             event, "xunshi",
             T.xunshi_prompt(name, item["name"], item["look"], item["truth"], item["grade"], value, tier, price),
         )
-        line = clip(text, 100) if text else random.choice(T.T_XS_LINE[tier])
+        line = clip(text, 100) if text else random.choice(T.T_XS_LINE[tier]) + T.no_fee("藏品")
         minutes = max(1, self._int("xs_offer_minutes", 10))
         self._offers[uid] = {"item_id": int(item["id"]), "price": price, "expire": time.time() + minutes * 60}
         yield await self._s(event, (
