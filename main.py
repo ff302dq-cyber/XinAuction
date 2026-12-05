@@ -31,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.6",
+    "6.7",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -434,6 +434,8 @@ class XinAuctionPlugin(Star):
             self.store.kv_set("sched_closed_at", time.time())
             await self._notice_all(self._sched_fmt(str(self.config.get(
                 "schedule_close_notice", "") or "辛辛拍卖行打烊了，在拍的东西全部暂停计时。下次开张：{next}")))
+        elif want and state != "closed":
+            await self._sched_warn()
         elif want and state == "closed":
             since = float(self.store.kv_get("sched_closed_at", "0") or 0)
             delta = time.time() - since if since > 0 else 0
@@ -455,6 +457,21 @@ class XinAuctionPlugin(Star):
                 logger.warning(f"[拍卖行] 营业时间检查出错: {e}")
                 await asyncio.sleep(30)
 
+    async def _sched_warn(self) -> None:
+        """闭市前几分钟在群里提醒一次，每次关门只提醒一回"""
+        mins = self._float("schedule_warn_minutes", 5)
+        if not self.config.get("schedule_on", True) or mins <= 0:
+            return
+        close = S.next_close(self._rules())
+        if close is None:
+            return
+        left = close.timestamp() - S.now().timestamp()
+        mark = str(int(close.timestamp()))
+        if 0 < left <= mins * 60 and self.store.kv_get("sched_warned", "") != mark:
+            self.store.kv_set("sched_warned", mark)
+            text = str(self.config.get("schedule_warn_notice", "") or "辛辛拍卖行还有 {mins} 分钟打烊，{close} 关门，在拍的东西会暂停计时。下次开张：{next}")
+            await self._notice_all(self._sched_fmt(text.replace("{mins}", f"{max(1, round(left / 60))}")))
+
     @filter.event_message_type(filter.EventMessageType.ALL, priority=100100)
     async def on_closed(self, event: AstrMessageEvent):
         """打烊期间辛辛的指令一律不接（出价也算），只回下次开张时间"""
@@ -466,7 +483,7 @@ class XinAuctionPlugin(Star):
             return
         self._remember_group(event)
         await self._sched_check()  # 刚到点还没来得及切换的话，当场切过去
-        if not self._paused():
+        if not self._paused() or m.group(0).lower() == "cang":  # 闭市也能查阅
             return
         event.stop_event()
         try:
@@ -1077,6 +1094,8 @@ class XinAuctionPlugin(Star):
         w = self.store.wallet(uid, self._name(event))
         items = self.store.items_of(uid)
         lines = [f"【{w['name']}】的藏宝阁　金币：{w['coins']}"]
+        if self._paused():
+            lines.insert(0, "【已经闭市，仅供查阅】")
         if not items:
             lines.append(f"空空如也。去 {self._p()}tb 淘一件，或者抢一场拍卖。")
         for it in items:
