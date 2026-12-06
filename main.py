@@ -31,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.8",
+    "6.9",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -1121,10 +1121,12 @@ class XinAuctionPlugin(Star):
         if not rows:
             yield await self._s(event, "还没有人来过我的拍卖行。")
             return
+        cards = await self._group_cards(event, str(event.get_group_id()))
         lines = ["辛辛拍卖行-富豪榜"]
         for i, r in enumerate(rows, 1):
             total = int(r["coins"]) + int(r["treasure"])
-            lines.append(f"{i}. {r['name']}　{total}（金币 {r['coins']}＋藏品 {r['treasure']}）")
+            who = cards.get(str(r["uid"])) or r["name"]
+            lines.append(f"{i}. {who}　{total}（金币 {r['coins']}＋藏品 {r['treasure']}）")
         res = await self._fold(event, ["\n".join(lines)], "富豪榜", "-")
         if res is not None:
             yield res
@@ -1142,6 +1144,22 @@ class XinAuctionPlugin(Star):
             yield await self._f(event, f"你只有 {self.store.coins(uid)} 金币，孝敬不起这么多。")
             return
         yield await self._s(event, f"我开拍卖行的差你这点儿？不过也行，我笑纳了。\n【{name} 给辛辛上供 {amount} 金币，现在有 {self.store.coins(uid)}】")
+
+    async def _group_cards(self, event, gid: str) -> dict[str, str]:
+        """本群成员的显示名：有群名片用群名片，没设群名片的用 QQ 昵称（群里显示的也是它）。取不到返回空"""
+        out = {}
+        try:
+            api = getattr(event.bot, "api", event.bot)
+            data = await api.call_action("get_group_member_list", group_id=int(gid))
+            data = data.get("data", data) if isinstance(data, dict) else data
+            for m in data or []:
+                if isinstance(m, dict) and m.get("user_id"):
+                    name = str(m.get("card", "") or "").strip() or str(m.get("nickname", "") or "").strip()
+                    if name:
+                        out[str(m["user_id"])] = name
+        except Exception as e:
+            logger.debug(f"[拍卖行] 取群名片失败，富豪榜改用记下的名字: {e}")
+        return out
 
     async def _find_member(self, event, gid: str, who: str) -> list[tuple[str, str]]:
         """按群名片或昵称找人：先找完全一样的，找不到再找包含这几个字的"""
