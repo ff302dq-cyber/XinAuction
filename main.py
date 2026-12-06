@@ -31,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.7",
+    "6.8",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -1687,6 +1687,12 @@ class XinAuctionPlugin(Star):
         async for r in handler(event):
             yield r
 
+    async def _yb_say(self, event, text: str):
+        """押宝结果：群里玩的发小窗，发不出去再退回群里；私聊照旧原地回"""
+        if event.get_group_id() and await self._pm(event, "【拍卖行】" + text):
+            return None
+        return await self._s(event, text)
+
     @filter.command("bi")
     async def cmd_bi(self, event: AstrMessageEvent):
         """押宝：跟辛辛比点（群聊私聊都能玩，私聊不受冷却）"""
@@ -1702,10 +1708,10 @@ class XinAuctionPlugin(Star):
         head = f"你掷出 {me} 点，我掷出 {xin} 点。"
         if me > xin:
             left = self.store.add_coins(uid, bet * 2)
-            yield await self._s(event, f"{head}\n{random.choice(T.T_BI_WIN)}\n【赢 {bet} 金币，现在有 {left}】")
+            yield await self._yb_say(event, f"{head}\n{random.choice(T.T_BI_WIN)}\n【赢 {bet} 金币，现在有 {left}】")
         else:
             quip = random.choice(T.T_BI_TIE if me == xin else T.T_BI_LOSE)
-            yield await self._s(event, f"{head}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}】")
+            yield await self._yb_say(event, f"{head}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}】")
 
     @filter.command("slot")
     async def cmd_slot(self, event: AstrMessageEvent):
@@ -1726,7 +1732,8 @@ class XinAuctionPlugin(Star):
             win = bet * 100 + pool
             self.store.kv_set("slot_pool", 0)
             left = self.store.add_coins(uid, win)
-            yield await self._s(event, f"{shown}\n{T.T_SLOT_JACKPOT}\n【{name} 拿走 {win} 金币，含奖池 {pool}，现在有 {left}】")
+            # 大奖直接在群里喊，不折叠
+            yield self._r(event, f"【大奖落定！】\n{shown}\n{T.T_SLOT_JACKPOT}\n【{name} 拿走 {win} 金币，含奖池 {pool}，现在有 {left}】")
             return
         if kinds == 1:
             mult, quip = 10, random.choice(T.T_SLOT_THREE)
@@ -1736,11 +1743,15 @@ class XinAuctionPlugin(Star):
             mult, quip = 0, random.choice(T.T_SLOT_NONE)
         if mult:
             left = self.store.add_coins(uid, bet * mult)
-            yield await self._s(event, f"{shown}\n{quip}\n【拿回 {bet * mult} 金币，现在有 {left}】")
+            text = f"{shown}\n{quip}\n【拿回 {bet * mult} 金币，现在有 {left}】"
+            if kinds == 1:  # 三个对上：群里喊，不折叠
+                yield self._r(event, f"【大奖落定！】\n{text}")
+            else:
+                yield await self._yb_say(event, text)
         else:
             pool += math.floor(bet * self._int("slot_pool_pct", 10) / 100)
             self.store.kv_set("slot_pool", pool)
-            yield await self._s(event, f"{shown}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}，奖池涨到 {pool}】")
+            yield await self._yb_say(event, f"{shown}\n{quip}\n【输 {bet} 金币，现在有 {self.store.coins(uid)}，奖池涨到 {pool}】")
 
     # ========= 巡视藏宝阁 =========
 
