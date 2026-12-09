@@ -31,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.11",
+    "6.12",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -221,7 +221,7 @@ class XinAuctionPlugin(Star):
         "auc": "送拍结果", "aucr": "官方开拍", "tb": "淘宝结果", "jd": "鉴定结果", "sell": "回收结果",
         "qian": "金币余额", "cang": "藏宝阁", "rich": "富豪榜", "remit": "转账结果", "give": "发钱结果",
         "jiuji": "救济结果", "qiu": "求求老辛", "xinhelp": "指令帮助", "shop": "商店", "gm": "冠名结果",
-        "hb": "红包", "bi": "押宝结果", "slot": "押宝结果", "xs": "巡视结果", "mai": "成交结果", "rob": "抢劫结果",
+        "hb": "红包", "bi": "押宝结果", "slot": "押宝结果", "xs": "巡视结果", "mai": "成交结果", "rob": "抢劫结果", "tai": "抬价结果",
     }
 
     def _label(self, event) -> str:
