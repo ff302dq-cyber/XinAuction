@@ -574,5 +574,47 @@
     "type": "string",
     "default": "辛辛拍卖行还有 {mins} 分钟打烊，{close} 关门，在拍的东西会暂停计时。下次开张：{next}",
     "hint": "{mins} 是还剩几分钟，{close} 是关门时间，{next} 是下次开门时间，都写准确日期"
+  },
+  "tai_min_mult": {
+    "description": "讲故事抬价：新价最低是原价的几倍",
+    "type": "float",
+    "default": 0.3,
+    "hint": "巡视看上以后回 tai 讲故事，新价在原价的这个倍数到上限之间纯随机抽，辛辛只负责圆。低于 1 就有可能压价"
+  },
+  "tai_max_mult": {
+    "description": "讲故事抬价：新价最高是原价的几倍",
+    "type": "float",
+    "default": 3,
+    "hint": ""
+  },
+  "tai_max_len": {
+    "description": "讲故事抬价：故事字数上限",
+    "type": "int",
+    "default": 100,
+    "hint": ""
+  },
+  "tax_on": {
+    "description": "富豪税开关",
+    "type": "bool",
+    "default": true,
+    "hint": "打开后每次打烊结算一次：富豪榜前几名按金币比例上交，平分给身家不到某条线的人。要开着营业时间表才会打烊结算"
+  },
+  "tax_pct": {
+    "description": "富豪税：每次收金币的百分之几",
+    "type": "float",
+    "default": 10,
+    "hint": "只收金币，不碰藏品"
+  },
+  "tax_top_n": {
+    "description": "富豪税：收富豪榜前几名",
+    "type": "int",
+    "default": 10,
+    "hint": "按富豪榜（金币＋已鉴定藏品）排名取前几名，其中金币不到贫困线的不收"
+  },
+  "tax_poor_line": {
+    "description": "富豪税：贫困线",
+    "type": "int",
+    "default": 5000,
+    "hint": "金币低于这个数的人平分收上来的钱。其他 bot 的 QQ 号不参与"
   }
 }

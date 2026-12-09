@@ -31,7 +31,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.10",
+    "6.11",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -378,7 +378,7 @@ class XinAuctionPlugin(Star):
     # ========= 营业时间 =========
 
     CMDS = {"auc", "aucr", "tb", "jd", "sell", "qian", "cang", "rich", "give", "remit", "jiuji", "qiu",
-            "xinhelp", "shop", "gm", "hb", "bi", "slot", "xs", "mai", "rob"}
+            "xinhelp", "shop", "gm", "hb", "bi", "slot", "xs", "mai", "rob", "tai"}
 
     def _rules(self):
         return S.parse(self._list("schedule_rules"))
@@ -434,6 +434,13 @@ class XinAuctionPlugin(Star):
             self.store.kv_set("sched_closed_at", time.time())
             await self._notice_all(self._sched_fmt(str(self.config.get(
                 "schedule_close_notice", "") or "辛辛拍卖行打烊了，在拍的东西全部暂停计时。下次开张：{next}")))
+            try:
+                tax = self._wealth_tax()
+            except Exception as e:
+                tax = ""
+                logger.warning(f"[拍卖行] 富豪税结算出错: {e}")
+            if tax:
+                await self._notice_all(tax)
         elif want and state != "closed":
             await self._sched_warn()
         elif want and state == "closed":
@@ -445,6 +452,37 @@ class XinAuctionPlugin(Star):
             self.store.kv_set("sched_state", "open")
             await self._notice_all(self._sched_fmt(str(self.config.get(
                 "schedule_open_notice", "") or "开拍卖了！辛辛拍卖行开门营业，营业到 {close}。")))
+
+    def _wealth_tax(self) -> str:
+        """打烊结算富豪税：富豪榜前几名按金币比例上交，平分给身家不到某条线的人。返回播报文字，没收就返回空"""
+        if not self.config.get("tax_on", True):
+            return ""
+        pct, top = self._float("tax_pct", 10), self._int("tax_top_n", 10)
+        line = self._int("tax_poor_line", 5000)
+        if pct <= 0 or top <= 0:
+            return ""
+        bots = set(self._list("bot_uids"))
+        poor = [r for r in self.store.poor_wallets(line) if str(r["uid"]) not in bots]
+        if not poor:
+            return ""
+        plan = []  # 先算好谁交多少，够分了再真扣
+        for r in self.store.rich_list(top):
+            uid, coins = str(r["uid"]), int(r["coins"])
+            if uid in bots or coins < line:
+                continue
+            t = int(coins * pct / 100)
+            if t > 0:
+                plan.append((uid, r["name"], t))
+        total = sum(t for _, _, t in plan)
+        each = total // len(poor)
+        if each <= 0:
+            return ""
+        for uid, _, t in plan:
+            self.store.add_coins(uid, -t)
+        for r in poor:
+            self.store.add_coins(str(r["uid"]), each)
+        payers = [(n, t) for _, n, t in plan]
+        return T.tax_notice(pct, top, total, len(poor), each, line, payers)
 
     async def _sched_loop(self):
         while True:
@@ -1849,7 +1887,8 @@ class XinAuctionPlugin(Star):
         self._offers[uid] = {"item_id": int(item["id"]), "price": price, "expire": time.time() + minutes * 60}
         yield await self._s(event, (
             f"{line}\n"
-            f"【看上了 {item['id']}号“{item['name']}”，出价 {price} 金币（估价 {value}），{minutes} 分钟内回 {p}mai 成交】"
+            f"【看上了 {item['id']}号“{item['name']}”，出价 {price} 金币（估价 {value}），{minutes} 分钟内回 {p}mai 成交；"
+            f"不满意就回 {p}tai 这件东西的来历故事，讲完辛辛重新定价直接买走，可能抬价也可能压价】"
         ))
 
     @filter.command("mai")
@@ -1874,6 +1913,56 @@ class XinAuctionPlugin(Star):
         self.store.update_item(item["id"], owner="辛辛拍卖行", status="sold")
         left = self.store.add_coins(uid, offer["price"])
         yield await self._s(event, f"【成交，{item['id']}号“{item['name']}”归辛辛了，到账 {offer['price']} 金币，现在有 {left}】")
+
+    @filter.command("tai")
+    async def cmd_tai(self, event: AstrMessageEvent):
+        """巡视看上以后讲故事抬价：新价纯代码抽，辛辛听完圆一下，然后按新价买走"""
+        event.stop_event()
+        uid, name = str(event.get_sender_id()), self._name(event)
+        p = self._p()
+        offer = self._offers.get(uid)
+        if not offer:
+            yield await self._f(event, f"我没在跟你谈生意，先 {p}xs 让我巡视。")
+            return
+        if time.time() > offer["expire"]:
+            self._offers.pop(uid, None)
+            yield await self._f(event, "过期了，我改主意了。")
+            return
+        story = self._args(event, "tai")
+        if not story:
+            yield await self._f(event, f"讲故事抬价写成 {p}tai 这件东西的来历，比如 {p}tai 这是甲兄小时候用过的弹弓。")
+            return
+        if len(story) > self._int("tai_max_len", 100):
+            yield await self._f(event, f"故事太长了，{self._int('tai_max_len', 100)} 个字以内。")
+            return
+        if self._hit(story, T.DANGER_KEYWORDS + T.INTIMATE_KEYWORDS + self._list("banned_keywords")):
+            yield await self._f(event, T.T_REJECT_DIRTY)
+            return
+        item = self.store.item(offer["item_id"])
+        if item is None or item["owner"] != uid or item["status"] != "own":
+            self._offers.pop(uid, None)
+            yield await self._f(event, "那件东西已经不在你手上了。")
+            return
+        old = int(offer["price"])
+        lo, hi = self._float("tai_min_mult", 0.3), self._float("tai_max_mult", 3)
+        new = max(1, int(round(old * random.uniform(min(lo, hi), max(lo, hi)))))
+        if new >= 100:
+            new = self._round(new, 10)
+        data = await self.llm.json(event, "xin_tai", T.tai_prompt(name, item["name"], story, old, new))
+        if data and data.get("ok") is False:
+            yield await self._f(event, (clip(data.get("reply"), 80) or T.T_REJECT_DIRTY) + f"\n【这笔不算，原来的价还在，回 {p}mai 照样能卖】")
+            return
+        line = clip((data or {}).get("reply"), 120)
+        if not line:
+            pool = T.T_TAI_UP if new > old else T.T_TAI_DOWN if new < old else T.T_TAI_SAME
+            line = random.choice(pool) + T.no_fee("故事")
+        self._offers.pop(uid, None)
+        self.store.update_item(item["id"], owner="辛辛拍卖行", status="sold")
+        left = self.store.add_coins(uid, new)
+        change = "抬到" if new > old else "压到" if new < old else "还是"
+        yield await self._s(event, (
+            f"【{name}】讲了{item['id']}号“{item['name']}”的来历：“{clip(story, 60)}”\n{line}\n"
+            f"【价钱从 {old} {change} {new}，成交，{item['id']}号归辛辛了，到账 {new} 金币，现在有 {left}】"))
 
     # ========= 抢劫辛辛 =========
 

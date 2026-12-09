@@ -41,6 +41,7 @@ def help_text(p: str, c) -> str:
 【赚钱的办法】
 {p}xs - 让我巡视你的藏宝阁，看上了就开价，每天 {c("xs_daily_limit", 3)} 次
 {p}mai - 接受我巡视时的开价，把东西卖给我
+{p}tai 来历故事 - 不满意巡视的开价，就给东西讲段来历，我重新定价直接买走，可能抬价也可能压价
 {p}sell 12 - 把 12号藏品按估价的 {c("sell_ratio", 60)}% 卖给我
 {p}rob - 抢劫我，比力气，赢了抢 {c("rob_min_amount", 5000)} 到 {c("rob_max_amount", 8000)}，输了赔同样多但至少给你留 {c("rob_keep_floor", 1000)}，{c("rob_cooldown_hours", 48)} 小时一次
 {p}qiu 求饶的话 - 求我施舍点金币，给不给看我心情，每天 {c("qiu_daily_limit", 1)} 次

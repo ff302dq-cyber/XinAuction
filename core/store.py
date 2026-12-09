@@ -206,6 +206,10 @@ class Store:
                 (limit,),
             ).fetchall()
 
+    def poor_wallets(self, line: int) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._db.execute("SELECT uid, name, coins FROM wallet WHERE coins < ?", (int(line),)).fetchall()
+
     # ========= 藏品 =========
 
     def add_item(self, owner, name, *, look="", truth="", grade="", value=0,
