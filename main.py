@@ -24,6 +24,7 @@ ARG_BID_RE = re.compile(r"^(\d+)\s+(\d+)$")
 BAD_BID_RE = re.compile(r"^\s*[/_]?\s*auc\s*(\d+)\s+(\S+)\s*$", re.I)
 _NUM = "\\d零一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟"
 PRICE_LIKE = re.compile(rf"^(?=.*[{_NUM}])[{_NUM}.元块角毛钱金币]+$")
+TAIL_SEP = "————"  # 冠名小尾巴前面那条杠
 PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝阁、{p}qian 看金币，还能用 {p}bi {p}slot 押宝。"
 
 
@@ -31,7 +32,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.12",
+    "6.13",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -210,7 +211,7 @@ class XinAuctionPlugin(Star):
                 return
         tail = self._tail(gid) if gid else ""
         if tail:
-            text += "\n" + tail
+            text += f"\n{TAIL_SEP}\n{tail}"
         chain = ([Reply(id=reply_to)] if reply_to else []) + [Plain(text=text)]
         try:
             await self.context.send_message(umo, MessageChain(chain))
@@ -286,7 +287,7 @@ class XinAuctionPlugin(Star):
         async def build(body: list[str]) -> dict:
             body = list(body)
             if tail:
-                body[-1] = body[-1] + "\n" + tail
+                body[-1] = f"{body[-1]}\n{TAIL_SEP}\n{tail}"
             nodes = [Comp.Node(uin=str(self_id or "0"), name=name, content=[Comp.Plain(text=t)]) for t in body]
             payload = await Comp.Nodes(nodes=nodes).to_dict()
             if gid:
@@ -1474,9 +1475,72 @@ class XinAuctionPlugin(Star):
         remain = f"{h}小时{m}分" if h else f"{m}分钟"
         return f"{g['content']}（本条由【{g['owner_name']}】冠名，还剩{remain}）"
 
+    def _astr_conf(self, event) -> dict:
+        """AstrBot 自己的配置（分段回复、引用回复这些），读不到返回空"""
+        try:
+            try:
+                conf = self.context.get_config(umo=event.unified_msg_origin)
+            except TypeError:
+                conf = self.context.get_config()
+            ps = conf.get("platform_settings", {}) if conf else {}
+            return ps if isinstance(ps, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _segments(ps: dict, result, text: str) -> tuple[list[str], float, float, str, float]:
+        """照 AstrBot 分段回复的规则切段。返回 (段落, 间隔下限, 间隔上限, 间隔方式, 对数底)"""
+        seg = ps.get("segmented_reply", {}) or {}
+        lo, hi = 1.5, 3.5
+        try:
+            lo, hi = [float(x) for x in str(seg.get("interval", "1.5,3.5")).replace(" ", "").split(",")[:2]]
+        except Exception:
+            pass
+        method, base = str(seg.get("interval_method", "random")), float(seg.get("log_base", 2.6) or 2.6)
+        if not seg.get("enable"):
+            return [text], lo, hi, method, base
+        is_model = getattr(result, "is_model_result", None) or getattr(result, "is_llm_result", None)
+        if seg.get("only_llm_result") and not (is_model and is_model()):
+            return [text], lo, hi, method, base
+        try:
+            if len(text) > int(seg.get("words_count_threshold", 150)):
+                return [text], lo, hi, method, base
+        except (TypeError, ValueError):
+            pass
+        parts = []
+        try:
+            if seg.get("split_mode", "regex") == "words":
+                words = seg.get("split_words") or ["。", "？", "！", "~", "…"]
+                esc = sorted((re.escape(w) for w in words), key=len, reverse=True)
+                for m in re.findall(f"(.*?({'|'.join(esc)})|.+$)", text, re.DOTALL):
+                    c = m[0] if isinstance(m, tuple) else m
+                    for w in words:
+                        if c.endswith(w):
+                            c = c[: -len(w)]
+                            break
+                    parts.append(c)
+            else:
+                parts = re.findall(seg.get("regex") or r".*?[。？！~…]+|.+$", text, re.DOTALL | re.MULTILINE)
+        except re.error:
+            parts = [text]
+        rule = seg.get("content_cleanup_rule")
+        out = []
+        for x in parts:
+            if rule:
+                try:
+                    x = re.sub(rule, "", x)
+                except re.error:
+                    pass
+            if x.strip():
+                out.append(x.strip())
+        return (out or [text]), lo, hi, method, base
+
     @filter.on_decorating_result()
     async def deco_tail(self, event: AstrMessageEvent):
-        """辛辛在本群发出去的每句话都挂上冠名小尾巴（合并转发、语音、文件除外）"""
+        """辛辛在本群发出去的每句话都挂上冠名小尾巴（合并转发、语音、文件除外）。
+        小尾巴要是交给 AstrBot 后面去处理，会被分段回复拆出去，加上它超过合并转发阈值还会整条被折叠，
+        所以这里照 AstrBot 的规则自己分段，把“一条杠 + 小尾巴”接在最后一段后面，自己发出去，再把原结果清空"""
+        sent = False
         try:
             gid = str(event.get_group_id() or "")
             tail = self._tail(gid) if gid else ""
@@ -1486,14 +1550,57 @@ class XinAuctionPlugin(Star):
             chain = getattr(result, "chain", None) if result is not None else None
             if not chain:
                 return
-            skip = {"Node", "Nodes", "Record", "Video", "File", "Forward"}
-            if any(type(c).__name__ in skip for c in chain):
+            if "STREAMING" in str(getattr(result, "result_content_type", "")):
+                return  # 流式输出已经发过了，不再动
+            names = [type(c).__name__ for c in chain]
+            if any(n in {"Node", "Nodes", "Record", "Video", "File", "Forward"} for n in names):
                 return
-            if not any(type(c).__name__ in ("Plain", "Image", "Face", "Reply", "At") for c in chain):
+            if not any(n in ("Plain", "Image", "Face") for n in names):
                 return
-            chain.append(Plain(text="\n" + tail))
+            block = f"{TAIL_SEP}\n{tail}"
+            ps = self._astr_conf(event)
+            heads = [c for c in chain if type(c).__name__ in ("Reply", "At")]
+            if ps.get("reply_with_quote") and not any(type(c).__name__ == "Reply" for c in heads):
+                mid = self._msg_id(event)
+                if mid:
+                    heads.insert(0, Reply(id=mid))
+            prefix = str(ps.get("reply_prefix") or "")
+            if any(n in ("Image", "Face") for n in names):
+                # 图文混排不分段，整条一次发出去
+                body = [c for c in chain if type(c).__name__ not in ("Reply", "At")]
+                if prefix:
+                    body.insert(0, Plain(text=prefix))
+                await event.send(MessageChain(heads + body + [Plain(text="\n" + block)]))
+                sent = True
+            else:
+                text = "".join(str(getattr(c, "text", "")) for c in chain if type(c).__name__ == "Plain").strip()
+                segs, lo, hi, method, base = self._segments(ps, result, text)
+                segs[0] = prefix + segs[0]
+                segs[-1] = f"{segs[-1]}\n{block}"
+                for i, seg in enumerate(segs):
+                    if i:
+                        if method == "log":
+                            wc = len([ch for ch in seg if ch.isalnum()])
+                            wait = math.log(wc + 1, base)
+                            await asyncio.sleep(random.uniform(wait, wait + 0.5))
+                        else:
+                            await asyncio.sleep(random.uniform(min(lo, hi), max(lo, hi)))
+                    await event.send(MessageChain((heads if i == 0 else []) + [Plain(text=seg)]))
+                    sent = True
+            chain.clear()  # 已经自己发了，AstrBot 后面看到空结果就不会再发
         except Exception as e:
-            logger.debug(f"[拍卖行] 挂小尾巴失败: {e}")
+            logger.warning(f"[拍卖行] 带小尾巴发送失败: {e}")
+            if sent:  # 已经发出去一部分了，清空原结果，免得 AstrBot 整条再发一遍
+                try:
+                    event.get_result().chain.clear()
+                except Exception:
+                    pass
+            else:
+                try:
+                    chain = event.get_result().chain
+                    chain.append(Plain(text=f"\n{TAIL_SEP}\n{tail}"))
+                except Exception:
+                    pass
 
     @filter.command("gm")
     async def cmd_gm(self, event: AstrMessageEvent):
