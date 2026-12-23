@@ -497,6 +497,60 @@
     "type": "int",
     "default": 90
   },
+  "xs_wow_weight": {
+    "description": "巡视开价【惊艳】档权重",
+    "type": "float",
+    "default": 15,
+    "hint": "一眼看上，开高价。三档权重按比例抽，只在代码随机定价时用；真判断时辛辛自己挑档位。填 0 就不会抽到这档"
+  },
+  "xs_wow_min": {
+    "description": "巡视开价【惊艳】档最低倍数",
+    "type": "float",
+    "default": 2.0,
+    "hint": "出价 = 估价 × 倍数。真判断时辛辛定的倍数也会被卡在这个范围里，提示词也按这里写"
+  },
+  "xs_wow_max": {
+    "description": "巡视开价【惊艳】档最高倍数",
+    "type": "float",
+    "default": 5.0,
+    "hint": "最低和最高填反了会自动对调"
+  },
+  "xs_norm_weight": {
+    "description": "巡视开价【正常】档权重",
+    "type": "float",
+    "default": 45,
+    "hint": "差不多按估价收。三档权重按比例抽，只在代码随机定价时用；真判断时辛辛自己挑档位。填 0 就不会抽到这档"
+  },
+  "xs_norm_min": {
+    "description": "巡视开价【正常】档最低倍数",
+    "type": "float",
+    "default": 0.8,
+    "hint": "出价 = 估价 × 倍数。真判断时辛辛定的倍数也会被卡在这个范围里，提示词也按这里写"
+  },
+  "xs_norm_max": {
+    "description": "巡视开价【正常】档最高倍数",
+    "type": "float",
+    "default": 1.2,
+    "hint": "最低和最高填反了会自动对调"
+  },
+  "xs_fly_weight": {
+    "description": "巡视开价【苍蝇腿】档权重",
+    "type": "float",
+    "default": 40,
+    "hint": "嫌弃，只给点小钱。三档权重按比例抽，只在代码随机定价时用；真判断时辛辛自己挑档位。填 0 就不会抽到这档"
+  },
+  "xs_fly_min": {
+    "description": "巡视开价【苍蝇腿】档最低倍数",
+    "type": "float",
+    "default": 0.05,
+    "hint": "出价 = 估价 × 倍数。真判断时辛辛定的倍数也会被卡在这个范围里，提示词也按这里写"
+  },
+  "xs_fly_max": {
+    "description": "巡视开价【苍蝇腿】档最高倍数",
+    "type": "float",
+    "default": 0.25,
+    "hint": "最低和最高填反了会自动对调"
+  },
   "rob_cooldown_hours": {
     "description": "抢劫冷却（小时）",
     "type": "int",

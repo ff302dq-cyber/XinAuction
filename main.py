@@ -32,7 +32,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.13",
+    "6.14",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -1919,6 +1919,22 @@ class XinAuctionPlugin(Star):
     # ========= 巡视藏宝阁 =========
 
     @filter.command("xs")
+    def _xs_tiers(self):
+        """巡视开价三档：(档位, 权重, 最低倍数, 最高倍数)，全从面板读；上下限填反了自动调过来，权重全 0 就退回默认"""
+        keys = {"惊艳": "xs_wow", "正常": "xs_norm", "苍蝇腿": "xs_fly"}
+        out = []
+        for tier, w, lo, hi in T.XS_TIERS:
+            k = keys[tier]
+            w2 = max(0.0, self._float(f"{k}_weight", w))
+            a = max(0.01, self._float(f"{k}_min", lo))
+            b = max(0.01, self._float(f"{k}_max", hi))
+            if a > b:
+                a, b = b, a
+            out.append((tier, w2, a, b))
+        if sum(t[1] for t in out) <= 0:
+            out = [(t, float(w0), a, b) for (t, _, a, b), (_, w0, _, _) in zip(out, T.XS_TIERS)]
+        return out
+
     async def cmd_xs(self, event: AstrMessageEvent):
         """巡视：让辛辛逛你的藏宝阁，看上了就开价"""
         event.stop_event()
@@ -1950,13 +1966,14 @@ class XinAuctionPlugin(Star):
             yield await self._f(event, random.choice(T.T_XS_NOTHING))
             return
         item = line = None
+        xs_tiers = self._xs_tiers()
         if random.random() * 100 < self._float("xs_judge_pct", 50):
             # 真判断：辛辛自己从最多 10 件里挑一件，定档位和倍数；哪样读不出就退回代码随机加预设台词
             pool = random.sample(items, min(10, len(items)))
             listed = [(int(x["id"]), x["name"], "，".join(v for v in (x["look"], x["truth"], x["grade"]) if v),
                        max(20, int(x["value"]))) for x in pool]
-            data = await self.llm.json(event, "xunshi", T.xunshi_judge_prompt(name, listed))
-            tiers = {t[0]: t for t in T.XS_TIERS}
+            data = await self.llm.json(event, "xunshi", T.xunshi_judge_prompt(name, listed, xs_tiers))
+            tiers = {t[0]: t for t in xs_tiers}
             by_id = {int(x["id"]): x for x in pool}
             try:
                 pick = by_id.get(int(data.get("id"))) if data else None
@@ -1972,7 +1989,7 @@ class XinAuctionPlugin(Star):
                 price = max(1, int(round(value * max(lo, min(hi, mult)))))
             else:
                 item = random.choice(items)
-                tier, _, lo, hi = random.choices(T.XS_TIERS, [t[1] for t in T.XS_TIERS], k=1)[0]
+                tier, _, lo, hi = random.choices(xs_tiers, [t[1] for t in xs_tiers], k=1)[0]
                 value = max(20, int(item["value"]))
                 price = max(1, int(round(value * random.uniform(lo, hi))))
                 line = random.choice(T.T_XS_LINE[tier]) + T.no_fee("藏品")
@@ -1980,7 +1997,7 @@ class XinAuctionPlugin(Star):
                 price = self._round(price, 10)
         if item is None:
             item = random.choice(items)
-            tier, _, lo, hi = random.choices(T.XS_TIERS, [t[1] for t in T.XS_TIERS], k=1)[0]
+            tier, _, lo, hi = random.choices(xs_tiers, [t[1] for t in xs_tiers], k=1)[0]
             value = max(20, int(item["value"]))
             price = max(1, int(round(value * random.uniform(lo, hi))))
             if price >= 100:

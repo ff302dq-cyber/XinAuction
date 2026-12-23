@@ -389,7 +389,7 @@ T_HB_WORST = ["手气最惨，这点钱还不够买根冰棍。", "垫底了，�
 
 # ========= 巡视藏宝阁 =========
 
-# (档位, 权重, 最低倍数, 最高倍数)：先抽中一件，再抽开价档位
+# (档位, 权重, 最低倍数, 最高倍数)：先抽中一件，再抽开价档位。这里只是兜底默认值，实际以面板配置 xs_*_weight/min/max 为准
 XS_TIERS = [
     ("惊艳", 15, 2.0, 5.0),
     ("正常", 45, 0.8, 1.2),
@@ -409,11 +409,11 @@ def xunshi_prompt(owner: str, name: str, look: str, truth: str, grade: str, valu
 针对这件东西本身说一两句开价的话，不超过60字。不要写具体金额，金额系统会另外写。只输出你说的话。"""
 
 
-def xunshi_judge_prompt(owner: str, items: list) -> str:
-    """真判断模式：辛辛自己从藏宝阁里挑一件、定开价档位和倍数。items: [(编号, 名字, 细节, 估价)]"""
+def xunshi_judge_prompt(owner: str, items: list, xs_tiers=None) -> str:
+    """真判断模式：辛辛自己从藏宝阁里挑一件、定开价档位和倍数。items: [(编号, 名字, 细节, 估价)]；xs_tiers 是面板里配的档位"""
     listed = "\n".join(f"- {iid}号 “{name}”{('（' + detail + '）') if detail else ''}，估价 {value} 金币"
                         for iid, name, detail, value in items)
-    tiers = "\n".join(f"- {t}：估价的 {lo:g} 到 {hi:g} 倍。{XS_TIER_HINT[t]}" for t, _, lo, hi in XS_TIERS)
+    tiers = "\n".join(f"- {t}：估价的 {lo:g} 到 {hi:g} 倍。{XS_TIER_HINT[t]}" for t, _, lo, hi in (xs_tiers or XS_TIERS))
     return f"""你在巡视群友【{owner}】的藏宝阁，下面是你看到的东西：
 {listed}
 这次由你自己判断：挑一件你最想收的，再定开价档位和倍数。东西越合你的口味、越稀罕、越有故事，越容易惊艳；平平无奇的给正常价；看不上眼又想顺手收的就给苍蝇腿。档位有这三种：
