@@ -32,7 +32,7 @@ PRIVATE_TIP = "拍卖行只在群里营业。私聊可以用 {p}cang 看藏宝�
     "astrbot_plugin_xin_auction",
     "菌菌",
     "辛辛拍卖行：拍卖、淘宝、鉴定、求老辛施舍、商店冠名、口令红包、押宝",
-    "6.14",
+    "6.15",
     "https://github.com/ff302dq-cyber/XinAuction",
 )
 class XinAuctionPlugin(Star):
@@ -1918,7 +1918,6 @@ class XinAuctionPlugin(Star):
 
     # ========= 巡视藏宝阁 =========
 
-    @filter.command("xs")
     def _xs_tiers(self):
         """巡视开价三档：(档位, 权重, 最低倍数, 最高倍数)，全从面板读；上下限填反了自动调过来，权重全 0 就退回默认"""
         keys = {"惊艳": "xs_wow", "正常": "xs_norm", "苍蝇腿": "xs_fly"}
@@ -1935,6 +1934,7 @@ class XinAuctionPlugin(Star):
             out = [(t, float(w0), a, b) for (t, _, a, b), (_, w0, _, _) in zip(out, T.XS_TIERS)]
         return out
 
+    @filter.command("xs")
     async def cmd_xs(self, event: AstrMessageEvent):
         """巡视：让辛辛逛你的藏宝阁，看上了就开价"""
         event.stop_event()
